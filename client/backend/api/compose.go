@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -24,6 +23,7 @@ import (
 
 	"dockerpanel/backend/pkg/composehistory"
 	"dockerpanel/backend/pkg/deployment"
+	"dockerpanel/backend/pkg/docker"
 
 	"github.com/docker/docker/api/types"
 	dockercontainer "github.com/docker/docker/api/types/container"
@@ -39,13 +39,7 @@ import (
 
 const composeProjectListCacheTTL = 5 * time.Second
 
-type composeProjectListCacheState struct {
-	fetchedAt time.Time
-	projects  []*ComposeProject
-}
-
-var composeProjectListCacheMu sync.Mutex
-var composeProjectListCache composeProjectListCacheState
+var composeProjectSnapshots = newResponseSnapshotCache(composeProjectListCacheTTL, 30*time.Second, "compose")
 var composeProjectMutationLocks sync.Map
 var composeGitSourceLookup = database.GetComposeGitSourceInEnvironment
 var composeGitSourceUpsert = database.UpsertComposeGitSourceInEnvironment
@@ -83,32 +77,14 @@ func unregisterComposeTaskCancel(taskID string) {
 }
 
 func lockComposeProjectMutation(projectName string) func() {
-	lockValue, _ := composeProjectMutationLocks.LoadOrStore(projectName, &sync.Mutex{})
-	projectLock := lockValue.(*sync.Mutex)
+	projectLock := composeProjectMutationMutex(projectName)
 	projectLock.Lock()
 	return projectLock.Unlock
 }
 
-func cloneComposeProjects(items []*ComposeProject) []*ComposeProject {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]*ComposeProject, 0, len(items))
-	for _, item := range items {
-		if item == nil {
-			continue
-		}
-		cp := *item
-		out = append(out, &cp)
-	}
-	return out
-}
-
 func invalidateComposeProjectListCache() {
-	dockerDiskDisplayCache.invalidate()
-	composeProjectListCacheMu.Lock()
-	composeProjectListCache = composeProjectListCacheState{}
-	composeProjectListCacheMu.Unlock()
+	invalidateCleanupReadState()
+	composeProjectSnapshots.Invalidate()
 }
 
 // getProjectsBaseDir 获取项目根目录
@@ -961,7 +937,7 @@ func forbidIfSelfProject(c *gin.Context, projectName string) bool {
 
 var composeNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
-// 独立容器备注在 compose_project_metadata 中用该前缀隔离，避免与同名 Compose 项目冲突。
+// 容器备注在 compose_project_metadata 中用该前缀隔离，避免与同名 Compose 项目冲突。
 const containerRemarkKeyPrefix = "container:"
 
 var containerNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -985,7 +961,7 @@ type ComposeProject struct {
 	IdentityError      string                `json:"identityError,omitempty"`
 	Remark             string                `json:"remark,omitempty"`
 	Path               string                `json:"path"`
-	Compose            string                `json:"compose"`
+	Compose            string                `json:"compose,omitempty"`
 	AutoStart          bool                  `json:"autoStart"`
 	Containers         int                   `json:"containers"`
 	Status             string                `json:"status"`
@@ -1299,74 +1275,50 @@ func prepareComposeCommandWithSource(projectDir string, args []string, sourcePat
 		composeRelativeDir = ""
 	}
 	composeDir := filepath.Join(projectDir, composeRelativeDir)
-	content, err := os.ReadFile(composePath)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if _, err := prepareGitComposeProjectFiles(projectDir, composeDir, string(content)); err != nil {
-		return nil, nil, nil, err
-	}
-
 	projectName := filepath.Base(filepath.Clean(projectDir))
 	values := composeInterpolationValues(projectDir)
-	runtimeContent, err := normalizeComposeBindMountsForRuntimeInComposeDir(string(content), projectName, composeRelativeDir, values)
+	runtimePath, releaseMain, err := prepareComposeRuntimeFile(projectDir, composePath, composeRelativeDir, values)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if composeHasRelativeBindMounts(runtimeContent) {
-		return nil, nil, nil, fmt.Errorf("运行时 Compose 仍包含相对 bind mount，已拒绝执行")
-	}
-
-	runtimePath := composePath
-	cleanup := func() {}
-	if hostRoot := effectiveHostProjectRoot(); hostRoot != "" {
-		runtimeDir := filepath.Join(hostRoot, projectName, composeRelativeDir)
-		runtimePath = filepath.Join(hostRoot, projectName, relativeComposePath)
-		cleanupRuntimeDir := false
-		if pathsReferToSameFile(runtimePath, composePath) {
-			runtimePath = composePath
-			if runtimeContent != string(content) {
-				runtimeDir = filepath.Join(hostRoot, ".tradis-runtime", projectName, composeRelativeDir)
-				runtimePath = filepath.Join(hostRoot, ".tradis-runtime", projectName, relativeComposePath)
-				cleanupRuntimeDir = true
-			}
-		}
-		if filepath.Clean(runtimePath) != filepath.Clean(composePath) {
-			if err := os.MkdirAll(runtimeDir, 0755); err != nil {
-				return nil, nil, nil, fmt.Errorf("创建运行时 Compose 目录失败: %w", err)
-			}
-			runtimeFile, err := os.OpenFile(runtimePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("创建运行时 Compose 文件失败: %w", err)
-			}
-			cleanup = func() {
-				if cleanupRuntimeDir {
-					_ = os.RemoveAll(runtimeDir)
-					return
-				}
-				_ = os.Remove(runtimePath)
-			}
-			if _, err := runtimeFile.WriteString(runtimeContent); err != nil {
-				_ = runtimeFile.Close()
-				cleanup()
-				return nil, nil, nil, err
-			}
-			if err := runtimeFile.Close(); err != nil {
-				cleanup()
-				return nil, nil, nil, err
-			}
+	cleanups := []func(){releaseMain}
+	cleanup := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
 		}
 	}
-
-	prepared := []string{
-		"compose",
+	remaining := append([]string(nil), args[1:]...)
+	// Every ordered document uses the first file's resource base, as Compose
+	// does. In particular, an override must not reintroduce controller paths.
+	for i := 0; i < len(remaining); i++ {
+		if (remaining[i] != "--file" && remaining[i] != "-f") || i+1 >= len(remaining) {
+			continue
+		}
+		i++
+		path := remaining[i]
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(projectDir, path)
+		}
+		if filepath.Clean(path) == filepath.Clean(composePath) {
+			remaining[i] = runtimePath
+			continue
+		}
+		path, release, err := prepareComposeRuntimeFile(projectDir, path, composeRelativeDir, values)
+		if err != nil {
+			cleanup()
+			return nil, nil, nil, err
+		}
+		cleanups = append(cleanups, release)
+		remaining[i] = path
 	}
+
+	prepared := []string{"compose"}
 	if composeRelativeDir != "" {
 		prepared = append(prepared, "--project-name", projectName)
 	}
 	prepared = append(prepared, "--project-directory", composeDir, "--file", runtimePath)
 	hasEnvFile := false
-	for _, arg := range args[1:] {
+	for _, arg := range remaining {
 		if arg == "--env-file" {
 			hasEnvFile = true
 			break
@@ -1378,13 +1330,82 @@ func prepareComposeCommandWithSource(projectDir string, args []string, sourcePat
 			prepared = append(prepared, "--env-file", envPath)
 		}
 	}
-	prepared = append(prepared, args[1:]...)
+	prepared = append(prepared, remaining...)
 
 	commandEnv := []string{}
 	if hostRoot := effectiveHostProjectRoot(); hostRoot != "" {
 		commandEnv = append(commandEnv, "PROJECT_ROOT="+hostRoot)
 	}
 	return prepared, commandEnv, cleanup, nil
+}
+
+// prepareComposeRuntimeFile applies the existing host conversion to one
+// document while keeping resource paths relative to the main Compose file.
+func prepareComposeRuntimeFile(projectDir, composePath, composeRelativeDir string, values map[string]string) (string, func(), error) {
+	relativeComposePath, err := filepath.Rel(projectDir, composePath)
+	if err != nil || relativeComposePath == ".." || strings.HasPrefix(relativeComposePath, ".."+string(filepath.Separator)) {
+		return "", nil, fmt.Errorf("运行时 Compose 文件不在项目目录内")
+	}
+	composeDir := filepath.Join(projectDir, composeRelativeDir)
+	content, err := os.ReadFile(composePath)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := prepareGitComposeProjectFiles(projectDir, composeDir, string(content)); err != nil {
+		return "", nil, err
+	}
+
+	projectName := filepath.Base(filepath.Clean(projectDir))
+	runtimeContent, err := normalizeComposeBindMountsForRuntimeInComposeDir(string(content), projectName, composeRelativeDir, values)
+	if err != nil {
+		return "", nil, err
+	}
+	if composeHasRelativeBindMounts(runtimeContent) {
+		return "", nil, fmt.Errorf("运行时 Compose 仍包含相对 bind mount，已拒绝执行")
+	}
+
+	runtimePath := composePath
+	cleanup := func() {}
+	if hostRoot := effectiveHostProjectRoot(); hostRoot != "" {
+		runtimePath = filepath.Join(hostRoot, projectName, relativeComposePath)
+		runtimeDir := filepath.Dir(runtimePath)
+		cleanupRuntimeDir := false
+		if pathsReferToSameFile(runtimePath, composePath) {
+			runtimePath = composePath
+			if runtimeContent != string(content) {
+				runtimePath = filepath.Join(hostRoot, ".tradis-runtime", projectName, relativeComposePath)
+				runtimeDir = filepath.Dir(runtimePath)
+				cleanupRuntimeDir = true
+			}
+		}
+		if filepath.Clean(runtimePath) != filepath.Clean(composePath) {
+			if err := os.MkdirAll(runtimeDir, 0755); err != nil {
+				return "", nil, fmt.Errorf("创建运行时 Compose 目录失败: %w", err)
+			}
+			runtimeFile, err := os.OpenFile(runtimePath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+			if err != nil {
+				return "", nil, fmt.Errorf("创建运行时 Compose 文件失败: %w", err)
+			}
+			cleanup = func() {
+				if cleanupRuntimeDir {
+					_ = os.RemoveAll(runtimeDir)
+					return
+				}
+				_ = os.Remove(runtimePath)
+			}
+			if _, err := runtimeFile.WriteString(runtimeContent); err != nil {
+				_ = runtimeFile.Close()
+				cleanup()
+				return "", nil, err
+			}
+			if err := runtimeFile.Close(); err != nil {
+				cleanup()
+				return "", nil, err
+			}
+		}
+	}
+
+	return runtimePath, cleanup, nil
 }
 
 func newDockerCommand(ctx context.Context, dir string, env []string, args []string) (*exec.Cmd, func(), error) {
@@ -1397,10 +1418,20 @@ func newDockerCommandWithComposeSource(ctx context.Context, dir string, env []st
 		return nil, nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, "docker", preparedArgs...)
-	cmd.Dir = dir
-	cmd.Env = composeCommandEnvironment(dir, preparedArgs, env, composeEnv)
-	return cmd, cleanup, nil
+	request, accelerationCleanup, err := accelerateComposeCommand(ctx, composeCommandRequest{
+		directory: dir, arguments: preparedArgs, environment: composeCommandEnvironment(dir, preparedArgs, env, composeEnv),
+	})
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	cmd, commandCleanup, err := configuredDockerCommand(ctx, request)
+	if err != nil {
+		accelerationCleanup()
+		cleanup()
+		return nil, nil, err
+	}
+	return cmd, func() { commandCleanup(); accelerationCleanup(); cleanup() }, nil
 }
 
 // composeCommandEnvironment keeps Docker CLI runtime settings while ensuring
@@ -1451,6 +1482,12 @@ func runDockerCombinedOutput(ctx context.Context, dir string, env []string, args
 	}
 	defer cleanup()
 	output, err := cmd.CombinedOutput()
+	if failure := composeCommandFailure(ctx, err); failure != nil && composeCommandControlFromContext(ctx) != nil {
+		if cmd.Process != nil {
+			return output, &composeCommandSubmittedError{failure}
+		}
+		return output, failure
+	}
 	if err != nil {
 		return output, fmt.Errorf("%s", describeExecOutputError(output, err))
 	}
@@ -1494,50 +1531,14 @@ func runCommandStreamLinesWithComposeSource(ctx context.Context, dir string, env
 		return err
 	}
 	defer cleanup()
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-
-	pr, pw := io.Pipe()
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(pw, stdout)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(pw, stderr)
-	}()
-	go func() {
-		wg.Wait()
-		_ = pw.Close()
-	}()
-
-	scanner := bufio.NewScanner(pr)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	if composeCommandControlFromContext(ctx) != nil {
+		if err := composeCommandFailure(ctx, nil); err != nil {
+			return err
 		}
-		onLine(line)
+		return composeCommandFailure(ctx, runControlledCommandStreamLines(cmd, onLine))
 	}
 
-	if err := cmd.Wait(); err != nil {
-		return err
-	}
-	return nil
+	return deployment.RunComposeStreamCommand(cmd, onLine)
 }
 
 func runComposeStreamLines(ctx context.Context, projectDir string, args []string, onLine func(string)) error {
@@ -1585,12 +1586,19 @@ func upsertDotenvKeyValue(dotenvText string, key string, val string) string {
 }
 
 func composeYAMLHasServices(content []byte) bool {
+	return validateComposeYAMLServices(content) == nil
+}
+
+func validateComposeYAMLServices(content []byte) error {
 	var doc map[string]any
 	if err := yaml.Unmarshal(content, &doc); err != nil {
-		return false
+		return err
 	}
 	services, ok := doc["services"].(map[string]any)
-	return ok && len(services) > 0
+	if !ok || len(services) == 0 {
+		return errors.New("Compose YAML 根节点必须包含非空 services 映射")
+	}
+	return nil
 }
 
 func isComposeYAMLFile(path string) bool {
@@ -1619,6 +1627,10 @@ func isStandardComposeFilename(name string) bool {
 }
 
 func isImportedComposeYAMLFile(projectDir, candidate string) bool {
+	return isImportedComposeFileWithCheck(projectDir, candidate, isComposeYAMLFile)
+}
+
+func isImportedComposeFileWithCheck(projectDir, candidate string, check func(string) bool) bool {
 	relativePath, err := filepath.Rel(projectDir, candidate)
 	if err != nil || relativePath == "." || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
 		return false
@@ -1636,10 +1648,14 @@ func isImportedComposeYAMLFile(projectDir, candidate string) bool {
 		}
 	}
 
-	return isComposeYAMLFile(candidate)
+	return check(candidate)
 }
 
 func findImportedComposeFile(projectDir, preferredRelativePath string) (string, error) {
+	return findImportedComposeFileWithCheck(projectDir, preferredRelativePath, isComposeYAMLFile)
+}
+
+func findImportedComposeFileWithCheck(projectDir, preferredRelativePath string, check func(string) bool) (string, error) {
 	projectDir, err := filepath.Abs(projectDir)
 	if err != nil {
 		return "", err
@@ -1651,7 +1667,7 @@ func findImportedComposeFile(projectDir, preferredRelativePath string) (string, 
 			parts := strings.Split(preferredPath, string(filepath.Separator))
 			if len(parts) <= 3 && isStandardComposeFilename(filepath.Base(preferredPath)) {
 				candidate := filepath.Join(projectDir, preferredPath)
-				if isImportedComposeYAMLFile(projectDir, candidate) {
+				if isImportedComposeFileWithCheck(projectDir, candidate, check) {
 					return candidate, nil
 				}
 			}
@@ -1661,7 +1677,7 @@ func findImportedComposeFile(projectDir, preferredRelativePath string) (string, 
 	findInDirectory := func(dir string) string {
 		for _, name := range standardComposeFilenames {
 			candidate := filepath.Join(dir, name)
-			if isImportedComposeYAMLFile(projectDir, candidate) {
+			if isImportedComposeFileWithCheck(projectDir, candidate, check) {
 				return candidate
 			}
 		}
@@ -1744,11 +1760,15 @@ func findComposeFile(projectDir string) (string, error) {
 		}
 	}
 
+	return findManualComposeFileWithCheck(projectDir, isComposeYAMLFile)
+}
+
+func findManualComposeFileWithCheck(projectDir string, check func(string) bool) (string, error) {
 	standard := make(map[string]struct{}, len(standardComposeFilenames))
 	for _, name := range standardComposeFilenames {
 		standard[name] = struct{}{}
 		path := filepath.Join(projectDir, name)
-		if isComposeYAMLFile(path) {
+		if check(path) {
 			return path, nil
 		}
 	}
@@ -1772,7 +1792,7 @@ func findComposeFile(projectDir string) (string, error) {
 			continue
 		}
 		path := filepath.Join(projectDir, name)
-		if isComposeYAMLFile(path) {
+		if check(path) {
 			matched = append(matched, name)
 		}
 	}
@@ -1790,6 +1810,8 @@ func RegisterComposeRoutes(r *gin.RouterGroup) {
 	{
 		group.GET("/list", listProjects)
 		group.GET("/projects", listProjects)
+		group.GET("/containers/:id/migration", previewComposeMigration)
+		group.POST("/containers/:id/migration", startComposeMigration)
 		group.POST("/deploy-task", deployComposeTask)
 		group.POST("/deploy", deployComposeTask)
 		group.POST("/import-git", importComposeFromGit)
@@ -1941,6 +1963,13 @@ func normalizeGitAcceleratorURL(raw string) (string, error) {
 }
 
 func buildAcceleratedGitURL(repoURL, acceleratorURL string) (string, error) {
+	return buildAcceleratedGitURLWithContext(context.Background(), repoURL, acceleratorURL)
+}
+
+func buildAcceleratedGitURLWithContext(ctx context.Context, repoURL, acceleratorURL string) (string, error) {
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	acceleratorURL, err := normalizeGitAcceleratorURL(acceleratorURL)
 	if err != nil || acceleratorURL == "" {
 		return repoURL, err
@@ -1955,7 +1984,10 @@ func buildAcceleratedGitURL(repoURL, acceleratorURL string) (string, error) {
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return "", fmt.Errorf("拼接后的 Git 加速地址无效")
 	}
-	addresses, err := net.LookupIP(parsed.Hostname())
+	addresses, err := net.DefaultResolver.LookupIP(ctx, "ip", parsed.Hostname())
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	if err != nil {
 		return "", fmt.Errorf("无法解析 Git 加速地址: %w", err)
 	}
@@ -2036,8 +2068,16 @@ func importComposeFromGit(c *gin.Context) {
 	}
 
 	taskID := fmt.Sprintf("%d", time.Now().UnixNano())
-	_ = database.UpsertTask(taskID, "compose_git_import", "pending")
-	go runComposeGitSyncTask(taskID, "compose_git_import", projectName, repoURL, strings.TrimSpace(req.Branch), acceleratorURL, req.Overwrite)
+	if err := database.UpsertTask(taskID, "compose_git_import", "pending"); err != nil {
+		respondError(c, http.StatusInternalServerError, "创建 Git 下载任务失败", err)
+		return
+	}
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
+		runComposeGitSyncTaskWithContext(ctx, taskID, "compose_git_import", projectName, repoURL, strings.TrimSpace(req.Branch), acceleratorURL, req.Overwrite)
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusAccepted, gin.H{
 		"message": "Git 下载任务已提交",
@@ -2074,16 +2114,24 @@ func syncComposeFromGit(c *gin.Context) {
 		return
 	}
 	taskID := fmt.Sprintf("%d", time.Now().UnixNano())
-	_ = database.UpsertTask(taskID, "compose_git_sync", "pending")
-	go runComposeGitSyncTask(
-		taskID,
-		"compose_git_sync",
-		projectName,
-		source.RepoURL,
-		source.Branch,
-		source.AcceleratorURL,
-		true,
-	)
+	if err := database.UpsertTask(taskID, "compose_git_sync", "pending"); err != nil {
+		respondError(c, http.StatusInternalServerError, "创建 Git 同步任务失败", err)
+		return
+	}
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
+		runComposeGitSyncTaskWithContext(ctx,
+			taskID,
+			"compose_git_sync",
+			projectName,
+			source.RepoURL,
+			source.Branch,
+			source.AcceleratorURL,
+			true,
+		)
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 	c.JSON(http.StatusAccepted, gin.H{
 		"message": "Git 同步任务已提交",
 		"taskId":  taskID,
@@ -2110,7 +2158,16 @@ func composeProjectContainerCount(ctx context.Context, projectName string) (int,
 }
 
 func runComposeGitSyncTask(taskID, taskType, projectName, repoURL, branch, acceleratorURL string, replaceExisting bool) {
-	defer lockComposeProjectMutation(projectName)()
+	runComposeGitSyncTaskWithContext(resourceReadContext(), taskID, taskType, projectName, repoURL, branch, acceleratorURL, replaceExisting)
+}
+
+func runComposeGitSyncTaskWithContext(ctx context.Context, taskID, taskType, projectName, repoURL, branch, acceleratorURL string, replaceExisting bool) {
+	ctx, release, lockErr := withComposeProjectMutation(ctx, filepath.Join(getProjectsBaseDir(), projectName))
+	if lockErr != nil {
+		_ = database.InterruptLocalTask(taskID, "Git 任务已中断")
+		return
+	}
+	defer release()
 
 	seq := int64(0)
 	done := false
@@ -2187,7 +2244,7 @@ func runComposeGitSyncTask(taskID, taskType, projectName, repoURL, branch, accel
 	defer os.RemoveAll(tempRoot)
 	downloadDir := filepath.Join(tempRoot, "source")
 
-	commitHash, err := downloadPublicGitHubRepository(
+	commitHash, err := downloadPublicGitHubRepositoryWithContext(ctx,
 		repoURL,
 		branch,
 		acceleratorURL,
@@ -2260,6 +2317,12 @@ func runComposeGitSyncTask(taskID, taskType, projectName, repoURL, branch, accel
 	}
 	_ = os.RemoveAll(filepath.Join(downloadDir, ".git"))
 
+	if err := ctx.Err(); err != nil {
+		finish("error", nil, "Git 任务已中断，项目目录未替换")
+		return
+	}
+	// Once replacement begins, finish the existing atomic rename/rollback path
+	// even if shutdown arrives; the lifecycle runner waits for persistence.
 	backupDir := projectDir + ".git-backup-" + taskID
 	if replaceExisting {
 		if err := composeGitRename(projectDir, backupDir); err != nil {
@@ -2345,17 +2408,20 @@ func deployComposeTask(c *gin.Context) {
 	}
 
 	taskID := fmt.Sprintf("%d", time.Now().UnixNano())
-	_ = database.UpsertTask(taskID, "compose_deploy", "pending")
+	if err := database.UpsertTask(taskID, "compose_deploy", "pending"); err != nil {
+		respondError(c, http.StatusInternalServerError, "创建部署任务失败", err)
+		return
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	registerComposeTaskCancel(taskID, cancel)
-	go func() {
-		defer unregisterComposeTaskCancel(taskID)
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
 		runComposeDeployTaskWithTypeContext(ctx, taskID, "compose_deploy", projectName, req.Compose, req.Dotenv, req.Env, autoStart, composeOperationOptions{
 			Pull:    req.Pull,
 			Rebuild: req.Rebuild,
 		})
-	}()
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "部署任务已提交",
@@ -2369,8 +2435,8 @@ func composeDeploymentCandidate(c *gin.Context, req composeDeployRequest) (strin
 		respondError(c, http.StatusBadRequest, "项目名称和配置内容不能为空", nil)
 		return "", deployment.DeploymentCandidate{}, false
 	}
-	if !composeYAMLHasServices([]byte(req.Compose)) {
-		respondError(c, http.StatusBadRequest, "Compose YAML 根节点必须包含非空 services 映射", nil)
+	if err := validateComposeYAMLServices([]byte(req.Compose)); err != nil {
+		respondComposeConfigParseError(c, "Compose YAML 无效", err)
 		return "", deployment.DeploymentCandidate{}, false
 	}
 	projectName, valid := validateComposeProjectName(projectNameRaw)
@@ -2413,10 +2479,6 @@ func runComposeDeployTaskWithTypeContext(ctx context.Context, taskID string, tas
 	runComposeDeployTaskWithTypeAfterSeqContext(ctx, taskID, taskType, projectName, compose, dotenvRaw, envRaw, autoStart, options, 0)
 }
 
-func runComposeDeployTaskWithTypeAfterSeq(taskID string, taskType string, projectName string, compose string, dotenvRaw string, envRaw string, autoStart bool, options composeOperationOptions, initialSeq int64) {
-	runComposeDeployTaskWithTypeAfterSeqContext(context.Background(), taskID, taskType, projectName, compose, dotenvRaw, envRaw, autoStart, options, initialSeq)
-}
-
 func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID string, taskType string, projectName string, compose string, dotenvRaw string, envRaw string, autoStart bool, options composeOperationOptions, initialSeq int64) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2424,14 +2486,25 @@ func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID str
 	if runLocalComposeDeploymentWithService(ctx, taskID, taskType, projectName, compose, dotenvRaw, envRaw, autoStart, options, initialSeq) {
 		return
 	}
-	unlockProject := lockComposeProjectMutation(projectName)
-	defer unlockProject()
 	taskType = strings.TrimSpace(taskType)
 	if taskType == "" {
 		taskType = "compose_deploy"
 	}
 	editionHooks := composeDeployEditionHooksForTask(taskType)
+	ctx, unlockProject, lockErr := withComposeProjectMutation(ctx, projectName)
+	if lockErr != nil {
+		_ = database.UpsertTask(taskID, taskType, "running")
+		failureCtx, release := editionHooks.executionContext(ctx)
+		defer release()
+		status, result, message := finishControlledComposeTask(failureCtx, "canceled", nil, "部署已取消")
+		_ = database.FinishTask(taskID, status, result, message)
+		return
+	}
+	defer unlockProject()
+	ctx, releaseExecution := editionHooks.executionContext(ctx)
+	defer releaseExecution()
 	seq := initialSeq
+	configSaved := false
 	appendLog := func(logType string, message string) {
 		seq++
 		_ = database.AppendTaskLogWithSeq(taskID, seq, time.Now(), logType, message)
@@ -2443,13 +2516,21 @@ func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID str
 			return
 		}
 		done = true
+		if composeCommandControlFromContext(ctx) != nil && configSaved {
+			if result == nil {
+				result = gin.H{"project": projectName}
+			}
+			if payload, ok := result.(gin.H); ok {
+				payload["configSaved"] = true
+			}
+		}
+		status, result, errStr = finishControlledComposeTask(ctx, status, result, errStr)
 		invalidateComposeProjectListCache()
 		_ = database.FinishTask(taskID, status, result, errStr)
 
 		if editionHooks.notifyCompletion {
 			st := strings.ToLower(strings.TrimSpace(status))
-			notifyType := "info"
-			notifyMsg := fmt.Sprintf("Compose 项目 %s 部署任务结束", projectName)
+			var notifyType, notifyMsg string
 			if st == "success" || st == "completed" {
 				notifyType = "success"
 				notifyMsg = fmt.Sprintf("Compose 项目 %s 部署成功", projectName)
@@ -2483,7 +2564,7 @@ func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID str
 			return
 		}
 		appendLog("error", prefix+err.Error())
-		finish("error", nil, err.Error())
+		finish("error", gin.H{"project": projectName, "configSaved": true}, err.Error())
 	}
 
 	_ = database.UpsertTask(taskID, taskType, "running")
@@ -2609,6 +2690,7 @@ func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID str
 	}
 
 	appendLog("success", "配置已保存")
+	configSaved = true
 	if !autoStart {
 		finish("success", gin.H{"project": projectName, "autoStart": false}, "")
 		return
@@ -2625,7 +2707,7 @@ func runComposeDeployTaskWithTypeAfterSeqContext(ctx context.Context, taskID str
 		}
 		appendLog(msgType, line)
 	}
-	commandPlan := buildComposeDeployCommandPlan(options)
+	commandPlan := buildComposeDeployCommandPlanForContext(ctx, options)
 	if len(commandPlan.Pull) > 0 {
 		appendLog("info", "开始拉取镜像...")
 		if err := composeDeploymentCommandRunner(ctx, projectDir, commandPlan.Pull, streamLog); err != nil {
@@ -2685,6 +2767,7 @@ type composeOperationOptions struct {
 	DeferVerification         bool // Internal Job adapter only; never accepted from API input.
 	Pull                      bool
 	Rebuild                   bool
+	AutoStart                 bool // Explicit update intent; omitted updates preserve the previous state.
 	Recreate                  bool
 	ExtraFiles                map[string]string
 	Profiles                  []string
@@ -2845,6 +2928,21 @@ func buildComposeDeployCommandPlan(options composeOperationOptions) composeDeplo
 	}
 	if options.Pull && !options.Rebuild {
 		plan.Up = append(plan.Up, "--pull", "always")
+	}
+	return plan
+}
+
+func buildComposeDeployCommandPlanForContext(ctx context.Context, options composeOperationOptions) composeDeployCommandPlan {
+	plan := buildComposeDeployCommandPlan(options)
+	if composeCommandControlFromContext(ctx) != nil && options.Recreate {
+		// Recreate keeps its no-build up, but explicit requested pull/build must
+		// still run (and pass live permission) before the recreate operation.
+		if options.Pull {
+			plan.Pull = composeCommandWithProfiles(options.Profiles, "pull")
+		}
+		if options.Rebuild {
+			plan.Build = composeBuildArgs(options)
+		}
 	}
 	return plan
 }
@@ -3020,15 +3118,17 @@ func createComposeOperationTask(c *gin.Context, operation string, options compos
 	options.RelativePath = target.RelativePath
 
 	taskID := fmt.Sprintf("%d", time.Now().UnixNano())
-	_ = database.UpsertTask(taskID, "compose_"+operation, "pending")
+	if err := database.UpsertTask(taskID, "compose_"+operation, "pending"); err != nil {
+		respondError(c, http.StatusInternalServerError, "创建 Compose 操作任务失败", err)
+		return
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	registerComposeTaskCancel(taskID, cancel)
-	go func() {
-		defer unregisterComposeTaskCancel(taskID)
-		defer cancel()
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
 		runComposeOperationTaskWithContext(ctx, taskID, target.DisplayName, operation, options)
-	}()
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Compose 操作任务已提交",
@@ -3084,7 +3184,11 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 	composeProjectName := target.ComposeProjectName
 	projectDir := target.ProjectDir
 
-	unlockProject := lockComposeProjectMutation(composeProjectName)
+	ctx, unlockProject, lockErr := withComposeProjectMutation(ctx, projectDir)
+	if lockErr != nil {
+		_ = database.InterruptLocalTask(taskID, "Compose 操作已取消")
+		return
+	}
 	defer unlockProject()
 	seq := int64(0)
 	appendLog := func(logType string, message string) {
@@ -3092,6 +3196,7 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 		_ = database.AppendTaskLogWithSeq(taskID, seq, time.Now(), logType, message)
 	}
 	finish := func(status string, result any, errStr string) {
+		status, result, errStr = finishControlledComposeTask(ctx, status, result, errStr)
 		invalidateComposeProjectListCache()
 		_ = database.FinishTask(taskID, status, result, errStr)
 
@@ -3345,6 +3450,7 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 			finish("error", nil, stateErr.Error())
 			return
 		}
+		shouldRun := wasRunning || options.AutoStart
 		var pulledImages []string
 		var updatePull composeUpdatePullResult
 		if options.Pull {
@@ -3360,7 +3466,7 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 			pulledImages = pullResult.PulledImages
 			updatePull = pullResult
 			if pullErr != nil {
-				appendLog("error", "拉取镜像失败: "+pullErr.Error())
+				appendLog("error", composeUpdatePullErrorMessage(pullErr))
 				finish("error", result, pullErr.Error())
 				return
 			}
@@ -3373,10 +3479,10 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 			}
 			updatePull.BuildServices = nil // Explicit whole-project rebuild already completed.
 		}
-		applyLabel, applyArgs, resultMessage := composeUpdateApplyCommand(wasRunning, options.Pull)
+		applyLabel, applyArgs, resultMessage := composeUpdateApplyCommand(shouldRun, options.Pull)
 		if options.Pull {
 			appendLog("info", applyLabel)
-			serviceUpdates, appliedImages, applyErr := applyComposeUpdateServices(ctx, projectDir, composeProjectName, wasRunning, updatePull, func(line string) { appendLog(composeProgressLogType(line), line) })
+			serviceUpdates, appliedImages, applyErr := applyComposeUpdateServices(ctx, projectDir, composeProjectName, shouldRun, updatePull, func(line string) { appendLog(composeProgressLogType(line), line) })
 			result["serviceUpdates"] = serviceUpdates
 			for _, update := range serviceUpdates {
 				logType := "success"
@@ -3391,15 +3497,19 @@ func runComposeOperationTaskWithContext(ctx context.Context, taskID string, proj
 				finish("error", result, applyErr.Error())
 				return
 			}
-			appendLog("success", resultMessage)
-			break
+		} else {
+			if err := runStep(applyLabel, applyArgs); err != nil {
+				appendLog("error", "应用更新失败: "+err.Error())
+				finish("error", result, err.Error())
+				return
+			}
+			clearImageUpdateRecordsByImageRefs(pulledImages...)
 		}
-		if err := runStep(applyLabel, applyArgs); err != nil {
-			appendLog("error", "应用更新失败: "+err.Error())
+		if err := finalizeComposeUpdatedContainerNames(ctx, projectDir, composeProjectName, func(line string) { appendLog("info", line) }); err != nil {
+			appendLog("error", err.Error())
 			finish("error", result, err.Error())
 			return
 		}
-		clearImageUpdateRecordsByImageRefs(pulledImages...)
 		appendLog("success", resultMessage)
 	default:
 		err := fmt.Errorf("不支持的 Compose 操作: %s", operation)
@@ -3448,8 +3558,9 @@ func buildProjectTask(c *gin.Context) {
 
 func updateProjectTask(c *gin.Context) {
 	createComposeOperationTask(c, "update", composeOperationOptions{
-		Pull:    composeBoolQuery(c, "pull"),
-		Rebuild: composeBoolQuery(c, "rebuild", "noCache", "forceRebuild"),
+		Pull:      composeBoolQuery(c, "pull"),
+		Rebuild:   composeBoolQuery(c, "rebuild", "noCache", "forceRebuild"),
+		AutoStart: composeBoolQuery(c, "autoStart"),
 	})
 }
 
@@ -3467,7 +3578,7 @@ func listComposeTasks(c *gin.Context) {
 		}
 	}
 	if len(taskTypes) == 0 {
-		taskTypes = []string{"compose_deploy", "remote_compose_deploy", "remote_appstore_deploy", "compose_git_import", "compose_git_sync", "compose_start", "compose_stop", "compose_kill", "compose_restart", "compose_build", "compose_update", "compose_down", "compose_remove", "compose_destroy"}
+		taskTypes = []string{"compose_deploy", "compose_migrate", "remote_compose_deploy", "remote_appstore_deploy", "compose_git_import", "compose_git_sync", "compose_start", "compose_stop", "compose_kill", "compose_restart", "compose_build", "compose_update", "compose_down", "compose_remove", "compose_destroy"}
 	}
 
 	var statuses []string
@@ -3513,7 +3624,17 @@ func getComposeTask(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "任务不存在", err)
 		return
 	}
-	c.JSON(http.StatusOK, t)
+	// Float progress UIs poll this endpoint; attach the newest log line so they
+	// can show live movement (e.g. image pull bytes) without opening SSE.
+	latestLog := ""
+	if tail, logErr := database.GetTaskLogTailInEnvironment(environmentID, id, 1); logErr == nil && len(tail) > 0 {
+		latestLog = tail[0].Message
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"id": t.ID, "environmentId": t.EnvironmentID, "type": t.Type, "status": t.Status,
+		"result_json": t.ResultJSON, "error": t.Error, "created_at": t.CreatedAt, "updated_at": t.UpdatedAt,
+		"latestLog": latestLog,
+	})
 }
 
 // cancelComposeTask 取消一个正在运行的任务（部署等注册过取消函数的任务）。
@@ -3630,13 +3751,21 @@ func startProject(c *gin.Context) {
 	}
 
 	// 异步执行启动命令
-	go func() {
+	if !launchLocalTask(fmt.Sprintf("compose-legacy-start-%d", time.Now().UnixNano()), 30*time.Minute, func(ctx context.Context) {
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 		// 使用 docker compose up 命令启动项目
 		args := composeCommandWithProjectName(target.ComposeProjectName, []string{"compose", "up", "-d"})
-		if output, err := runDockerCombinedOutput(context.Background(), target.ProjectDir, nil, args); err != nil {
+		if output, err := runDockerCombinedOutput(ctx, target.ProjectDir, nil, args); err != nil {
 			log.Printf("[ERROR] Error starting project %s: %s\nOutput: %s\n", target.DisplayName, err.Error(), string(output))
 		}
-	}()
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	invalidateComposeProjectListCache()
 	c.JSON(http.StatusAccepted, gin.H{"message": "项目启动指令已发送"})
@@ -3650,13 +3779,21 @@ func stopProject(c *gin.Context) {
 	}
 
 	// 异步执行停止命令
-	go func() {
+	if !launchLocalTask(fmt.Sprintf("compose-legacy-stop-%d", time.Now().UnixNano()), 30*time.Minute, func(ctx context.Context) {
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 		// 使用 docker compose stop 命令停止项目，添加 -t 2 缩短超时
 		args := composeCommandWithProjectName(target.ComposeProjectName, []string{"compose", "stop", "-t", "2"})
-		if output, err := runDockerCombinedOutput(context.Background(), target.ProjectDir, nil, args); err != nil {
+		if output, err := runDockerCombinedOutput(ctx, target.ProjectDir, nil, args); err != nil {
 			log.Printf("[ERROR] Error stopping project %s: %s\nOutput: %s\n", target.DisplayName, err.Error(), string(output))
 		}
-	}()
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	invalidateComposeProjectListCache()
 	c.JSON(http.StatusAccepted, gin.H{"message": "项目停止指令已发送"})
@@ -3670,13 +3807,21 @@ func restartProject(c *gin.Context) {
 	}
 
 	// 异步执行重启命令
-	go func() {
+	if !launchLocalTask(fmt.Sprintf("compose-legacy-restart-%d", time.Now().UnixNano()), 30*time.Minute, func(ctx context.Context) {
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 		// 使用 docker compose restart 命令重启项目，添加 -t 2 缩短超时
 		args := composeCommandWithProjectName(target.ComposeProjectName, []string{"compose", "restart", "-t", "2"})
-		if output, err := runDockerCombinedOutput(context.Background(), target.ProjectDir, nil, args); err != nil {
+		if output, err := runDockerCombinedOutput(ctx, target.ProjectDir, nil, args); err != nil {
 			log.Printf("[ERROR] Error restarting project %s: %s\nOutput: %s\n", target.DisplayName, err.Error(), string(output))
 		}
-	}()
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	invalidateComposeProjectListCache()
 	c.JSON(http.StatusAccepted, gin.H{"message": "项目重启指令已发送"})
@@ -3696,6 +3841,11 @@ func startProjectEvents(c *gin.Context) {
 
 	go func() {
 		defer close(messageChan)
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 
 		send := func(line string) {
 			line = strings.TrimSpace(line)
@@ -3754,6 +3904,11 @@ func stopProjectEvents(c *gin.Context) {
 
 	go func() {
 		defer close(messageChan)
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 
 		send := func(line string) {
 			line = strings.TrimSpace(line)
@@ -3812,6 +3967,11 @@ func restartProjectEvents(c *gin.Context) {
 
 	go func() {
 		defer close(messageChan)
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 
 		send := func(line string) {
 			line = strings.TrimSpace(line)
@@ -3873,6 +4033,11 @@ func buildProjectEvents(c *gin.Context) {
 
 	go func() {
 		defer close(messageChan)
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 
 		send := func(line string) {
 			line = strings.TrimSpace(line)
@@ -3937,7 +4102,7 @@ func buildProjectEvents(c *gin.Context) {
 	})
 }
 
-// updateProjectEvents 更新项目，保留原有运行状态并推送 SSE 事件。
+// updateProjectEvents 默认保留原有运行状态；显式 autoStart 启动容器，并推送 SSE 事件。
 func updateProjectEvents(c *gin.Context) {
 	setSSEHeaders(c)
 	nextID := sseNextIDFromLastEventID(c)
@@ -3946,8 +4111,9 @@ func updateProjectEvents(c *gin.Context) {
 		return
 	}
 	options := composeOperationOptions{
-		Pull:    composeBoolQuery(c, "pull"),
-		Rebuild: composeBoolQuery(c, "rebuild", "noCache", "forceRebuild"),
+		Pull:      composeBoolQuery(c, "pull"),
+		Rebuild:   composeBoolQuery(c, "rebuild", "noCache", "forceRebuild"),
+		AutoStart: composeBoolQuery(c, "autoStart"),
 	}
 
 	messageChan := make(chan string, 128)
@@ -3955,6 +4121,11 @@ func updateProjectEvents(c *gin.Context) {
 
 	go func() {
 		defer close(messageChan)
+		ctx, release, lockErr := withComposeProjectMutation(ctx, target.ProjectDir)
+		if lockErr != nil {
+			return
+		}
+		defer release()
 
 		send := func(line string) {
 			line = strings.TrimSpace(line)
@@ -3979,6 +4150,7 @@ func updateProjectEvents(c *gin.Context) {
 			send(fmt.Sprintf("error: 读取项目更新前状态失败: %s", stateErr.Error()))
 			return
 		}
+		shouldRun := wasRunning || options.AutoStart
 		var pulledImages []string
 		var updatePull composeUpdatePullResult
 		if options.Pull {
@@ -3989,7 +4161,7 @@ func updateProjectEvents(c *gin.Context) {
 			pulledImages = pullResult.PulledImages
 			updatePull = pullResult
 			if pullErr != nil {
-				send(fmt.Sprintf("error: 拉取镜像失败: %s", pullErr.Error()))
+				send("error: " + composeUpdatePullErrorMessage(pullErr))
 				return
 			}
 		}
@@ -4002,10 +4174,10 @@ func updateProjectEvents(c *gin.Context) {
 			updatePull.BuildServices = nil
 		}
 
-		applyLabel, applyArgs, resultMessage := composeUpdateApplyCommand(wasRunning, options.Pull)
+		applyLabel, applyArgs, resultMessage := composeUpdateApplyCommand(shouldRun, options.Pull)
 		send("info: " + applyLabel)
 		if options.Pull {
-			serviceUpdates, appliedImages, applyErr := applyComposeUpdateServices(ctx, target.ProjectDir, target.ComposeProjectName, wasRunning, updatePull, send)
+			serviceUpdates, appliedImages, applyErr := applyComposeUpdateServices(ctx, target.ProjectDir, target.ComposeProjectName, shouldRun, updatePull, send)
 			clearImageUpdateRecordsByImageRefs(appliedImages...)
 			for _, update := range serviceUpdates {
 				level := "success"
@@ -4018,15 +4190,17 @@ func updateProjectEvents(c *gin.Context) {
 				send("error: 部分服务未完成更新: " + applyErr.Error())
 				return
 			}
-			send("success: " + resultMessage)
+		} else {
+			if err := runComposeStreamLines(ctx, target.ProjectDir, composeCommandWithProjectName(target.ComposeProjectName, applyArgs), send); err != nil {
+				send(fmt.Sprintf("error: 应用更新失败: %s", err.Error()))
+				return
+			}
+			clearImageUpdateRecordsByImageRefs(pulledImages...)
+		}
+		if err := finalizeComposeUpdatedContainerNames(ctx, target.ProjectDir, target.ComposeProjectName, func(line string) { send("info: " + line) }); err != nil {
+			send("error: " + err.Error())
 			return
 		}
-		if err := runComposeStreamLines(ctx, target.ProjectDir, composeCommandWithProjectName(target.ComposeProjectName, applyArgs), send); err != nil {
-			send(fmt.Sprintf("error: 应用更新失败: %s", err.Error()))
-			return
-		}
-
-		clearImageUpdateRecordsByImageRefs(pulledImages...)
 		send("success: " + resultMessage)
 	}()
 
@@ -4148,35 +4322,6 @@ func normalizeImageVariants(raw string) []string {
 	return keys
 }
 
-// resolveImageName 将镜像 ID（如果是 sha256 格式）解析为镜像名称
-func resolveImageName(image string) string {
-	if !strings.HasPrefix(image, "sha256:") {
-		return image
-	}
-	// 获取完整的镜像 ID（去掉 sha256: 前缀）
-	digest := strings.TrimPrefix(image, "sha256:")
-	// 查找本地镜像获取镜像名称
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
-	if err != nil {
-		return image
-	}
-	defer cli.Close()
-	// 使用镜像摘要查找
-	if images, err := cli.ImageList(context.Background(), types.ImageListOptions{}); err == nil {
-		for _, img := range images {
-			if strings.HasPrefix(img.ID, "sha256:"+digest) || strings.HasPrefix(img.ID, digest) {
-				// 找到匹配的镜像，返回第一个 RepoTag
-				for _, tag := range img.RepoTags {
-					if tag != "" && tag != "<none>:<none>" {
-						return tag
-					}
-				}
-			}
-		}
-	}
-	return image
-}
-
 // 检查镜像是否有更新，同时排除远程不可用的镜像
 func hasImageUpdate(updateMap map[string]bool, unavailableMap map[string]bool, image string) bool {
 	if updateMap == nil {
@@ -4204,26 +4349,6 @@ func parseComposeConfigImages(output string) []string {
 		}
 	}
 	return images
-}
-
-// composeConfigRenderedImages 通过 docker compose config --images 获取解析（插值）后的
-// 镜像引用列表；失败返回 nil，调用方负责回落。
-func composeConfigRenderedImages(ctx context.Context, projectDir, composeProjectName string) []string {
-	args := composeCommandWithProjectName(composeProjectName, []string{"compose", "config", "--images"})
-	output, err := runDockerCombinedOutput(ctx, projectDir, nil, args)
-	if err != nil {
-		return nil
-	}
-	return parseComposeConfigImages(string(output))
-}
-
-// resolveComposeUpdateCleanupImages 返回 compose 更新成功后用于清理镜像更新记录的镜像
-// 引用：优先用渲染后的引用（支持 image: ${VAR} 插值），失败回落原始 YAML 提取。
-func resolveComposeUpdateCleanupImages(ctx context.Context, projectDir, composeProjectName string) []string {
-	if images := composeConfigRenderedImages(ctx, projectDir, composeProjectName); len(images) > 0 {
-		return images
-	}
-	return extractComposeImagesFromProject(projectDir)
 }
 
 func extractComposeImagesFromProject(projectPath string) []string {
@@ -4355,39 +4480,90 @@ func canonicalComposeProjectPathWithFallback(rawPath, projectName string, allowM
 
 // listProjects 获取项目列表
 func listProjects(c *gin.Context) {
-	forceRefresh := c.Query("refresh") == "1" || c.Query("force") == "1"
-	now := time.Now()
-
-	if !forceRefresh {
-		composeProjectListCacheMu.Lock()
-		cachedAt := composeProjectListCache.fetchedAt
-		cachedProjects := cloneComposeProjects(composeProjectListCache.projects)
-		composeProjectListCacheMu.Unlock()
-		if len(cachedProjects) > 0 && !cachedAt.IsZero() && now.Sub(cachedAt) < composeProjectListCacheTTL {
-			c.JSON(http.StatusOK, cachedProjects)
-			return
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	force := c.Query("refresh") == "1" || c.Query("force") == "1"
+	snapshot, err := composeProjectSnapshots.Read(ctx, force, func(ctx context.Context) ([]byte, error) {
+		projects, err := scanComposeProjects(ctx)
+		if err != nil {
+			return nil, err
 		}
-	}
-
-	// 创建 Docker 客户端
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+		return json.Marshal(projects)
+	})
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "创建 Docker 客户端失败", err)
+		respondError(c, http.StatusServiceUnavailable, "读取项目摘要暂不可用", err)
 		return
 	}
+	// Docker summaries may come from an older serialized or persisted snapshot.
+	// Remarks are local metadata and must reflect the latest acknowledged edit.
+	var projects []*ComposeProject
+	if err := json.Unmarshal(snapshot.Data, &projects); err != nil {
+		respondError(c, http.StatusServiceUnavailable, "读取项目摘要暂不可用", err)
+		return
+	}
+	if err := attachComposeProjectRemarks(projects); err != nil {
+		respondError(c, http.StatusServiceUnavailable, "读取项目备注暂不可用", err)
+		return
+	}
+	c.Header("X-Tradis-Read-Cache", snapshot.Mode)
+	c.Header("X-Tradis-Cache-Age-Ms", strconv.FormatInt(max(int64(0), time.Since(snapshot.CapturedAt).Milliseconds()), 10))
+	c.JSON(http.StatusOK, projects)
+}
+
+// attachComposeProjectRemarks enriches response data, leaving Docker scan and
+// persisted snapshot payloads independent of mutable local metadata.
+func attachComposeProjectRemarks(projects []*ComposeProject) error {
+	remarks, err := database.ListComposeProjectRemarks(database.LocalEnvironmentID)
+	if err != nil {
+		return err
+	}
+	for _, project := range projects {
+		if project == nil {
+			continue
+		}
+		remark, exists := remarks[project.Name]
+		if !exists && project.ComposeProjectName != "" {
+			remark = remarks[project.ComposeProjectName]
+		}
+		project.Remark = remark
+	}
+	return nil
+}
+
+func scanComposeProjects(ctx context.Context) ([]*ComposeProject, error) {
+
+	// 创建 Docker 客户端
+	cli, err := docker.NewDockerClientWithContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("create Docker client: %w", err)
+	}
 	defer cli.Close()
+	bindResourceDisplayClient(ctx, cli)
 
 	// 获取所有带有 compose 标签的容器
-	containers, err := cli.ContainerList(c.Request.Context(), types.ContainerListOptions{
+	containers, err := cli.ContainerList(ctx, types.ContainerListOptions{
 		All: true,
 		Filters: filters.NewArgs(
 			filters.Arg("label", "com.docker.compose.project"),
 		),
 	})
 	if err != nil {
-		respondError(c, http.StatusInternalServerError, "获取项目容器失败", err)
-		return
+		return nil, fmt.Errorf("list Compose containers: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	gitSources, err := database.ListComposeGitSourcesInEnvironment(database.LocalEnvironmentID)
+	if err != nil {
+		return nil, fmt.Errorf("list Compose Git sources: %w", err)
+	}
+	identities, err := database.ListComposeProjectIdentities(database.LocalEnvironmentID)
+	if err != nil {
+		return nil, fmt.Errorf("list Compose identities: %w", err)
+	}
+	documents := &composeScanDocuments{ctx: ctx, sources: gitSources}
+	scanIdentity := &composeScanIdentity{documents: documents, bindings: identities, containers: containers}
+	imageNames := newComposeScanImageNames(ctx, cli)
 
 	// 以容器内可访问的 canonical path 为唯一键。
 	projects := make(map[string]*ComposeProject)
@@ -4422,6 +4598,9 @@ func listProjects(c *gin.Context) {
 
 	// 遍历容器，按项目分组
 	for _, container := range containers {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		projectName := strings.TrimSpace(container.Labels["com.docker.compose.project"])
 		workingDir := strings.TrimSpace(container.Labels["com.docker.compose.project.working_dir"])
 		configFile := strings.TrimSpace(container.Labels["com.docker.compose.project.config_files"])
@@ -4474,7 +4653,10 @@ func listProjects(c *gin.Context) {
 
 		project.Containers++
 
-		imageName := resolveImageName(container.Image)
+		imageName := imageNames.resolve(ctx, container.Image)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if hasImageUpdate(updateMap, unavailableMap, imageName) {
 			project.UpdateAvailable = true
 			project.UpdateCount++
@@ -4490,6 +4672,9 @@ func listProjects(c *gin.Context) {
 	entries, err := os.ReadDir(projectBaseDir)
 	if err == nil {
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if !entry.IsDir() {
 				continue
 			}
@@ -4498,7 +4683,7 @@ func listProjects(c *gin.Context) {
 				continue
 			}
 			projectDir, pathErr := resolveExistingManagedProjectDir(projectBaseDir, displayName)
-			if pathErr != nil || !dirHasComposeFile(projectDir) {
+			if pathErr != nil || documents.project(projectDir).path == "" {
 				continue
 			}
 
@@ -4507,9 +4692,12 @@ func listProjects(c *gin.Context) {
 			if shouldHideEditionComposeDraft(projectDir, project != nil && project.Containers > 0) {
 				continue
 			}
-			identity, identityErr := resolveManagedComposeIdentity(projectDir, observedNamesByPath[projectKey], occupiedComposeNames)
+			identity, identityErr := resolveManagedComposeIdentityWithEvidence(ctx, projectDir, observedNamesByPath[projectKey], occupiedComposeNames, scanIdentity)
 			if project == nil {
-				info, _ := entry.Info()
+				info, infoErr := entry.Info()
+				if infoErr != nil {
+					continue
+				}
 				project = &ComposeProject{
 					Name:       displayName,
 					Path:       projectDir,
@@ -4535,10 +4723,13 @@ func listProjects(c *gin.Context) {
 	}
 
 	for _, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if project.UpdateAvailable {
 			continue
 		}
-		images := extractComposeImagesFromProject(project.Path)
+		images := documents.project(project.Path).images
 		if len(images) == 0 {
 			continue
 		}
@@ -4560,22 +4751,14 @@ func listProjects(c *gin.Context) {
 	result := make([]*ComposeProject, 0, len(projects))
 	containerProjectRoot := getProjectsBaseDir()
 
-	gitSources, _ := database.ListComposeGitSourcesInEnvironment(database.LocalEnvironmentID)
-	remarks, _ := database.ListComposeProjectRemarks(database.LocalEnvironmentID)
 	for _, project := range projects {
-		project.Remark = remarks[project.Name]
-		if project.Remark == "" && project.ComposeProjectName != "" {
-			project.Remark = remarks[project.ComposeProjectName]
-		}
 		if source, exists := gitSources[project.Name]; exists {
 			sourceCopy := source
 			project.GitSource = &sourceCopy
 		}
-		if composePath, err := findComposeFile(project.Path); err == nil {
-			if data, err := os.ReadFile(composePath); err == nil {
-				project.Compose = string(data)
-			}
-		}
+		// List responses are summaries. Both Web and mobile configuration views
+		// read /compose/:name/yaml explicitly when opened; do not attach raw
+		// credentials and large configuration files to every listing.
 
 		result = append(result, project)
 	}
@@ -4597,12 +4780,10 @@ func listProjects(c *gin.Context) {
 		return result[i].CreateTime.After(result[j].CreateTime)
 	})
 
-	composeProjectListCacheMu.Lock()
-	composeProjectListCache.fetchedAt = now
-	composeProjectListCache.projects = cloneComposeProjects(result)
-	composeProjectListCacheMu.Unlock()
-
-	c.JSON(http.StatusOK, result)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func updateComposeProjectMetadata(c *gin.Context) {
@@ -4631,7 +4812,7 @@ func updateComposeProjectMetadata(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"name": name, "remark": request.Remark})
 }
 
-// listContainerRemarks 返回全部独立容器备注，键为容器名。
+// listContainerRemarks 返回全部容器备注，键为 Docker 容器名；同名重建沿用备注。
 func listContainerRemarks(c *gin.Context) {
 	all, err := database.ListComposeProjectRemarks(database.LocalEnvironmentID)
 	if err != nil {
@@ -4647,7 +4828,7 @@ func listContainerRemarks(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// updateContainerRemark 保存独立容器备注，键与 Compose 项目隔离。
+// updateContainerRemark 保存容器备注，Compose 所属容器与独立容器使用相同存储。
 func updateContainerRemark(c *gin.Context) {
 	name := strings.TrimSpace(c.Param("name"))
 	if name == "" || !containerNameRe.MatchString(name) {
@@ -4671,226 +4852,6 @@ func updateContainerRemark(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"name": name, "remark": request.Remark})
-}
-
-// deployEvents 处理部署事件
-func deployEvents(c *gin.Context) {
-	projectNameRaw := c.Query("name")
-	compose := c.Query("compose")
-	dotenvRaw := c.Query("dotenv")
-	envRaw := c.Query("env")
-	options := composeOperationOptions{
-		Pull:    composeBoolQuery(c, "pull"),
-		Rebuild: composeBoolQuery(c, "rebuild", "noCache", "forceRebuild"),
-	}
-
-	if projectNameRaw == "" || compose == "" {
-		respondError(c, http.StatusBadRequest, "项目名称和配置内容不能为空", nil)
-		return
-	}
-	if !composeYAMLHasServices([]byte(compose)) {
-		respondError(c, http.StatusBadRequest, "Compose YAML 根节点必须包含非空 services 映射", nil)
-		return
-	}
-
-	projectName, ok := validateComposeProjectName(projectNameRaw)
-	if !ok {
-		respondError(c, http.StatusBadRequest, "项目名不合法：仅支持小写字母/数字，且可包含 _ -，并以字母或数字开头", nil)
-		return
-	}
-	if forbidIfSelfProject(c, projectName) {
-		return
-	}
-
-	setSSEHeaders(c)
-	nextID := sseNextIDFromLastEventID(c)
-
-	messageChan := make(chan map[string]interface{}, 128)
-	doneChan := make(chan bool)
-	ctx := c.Request.Context()
-
-	go func() {
-		defer close(messageChan)
-
-		sendMessage := func(msgType, msg string) {
-			payload := map[string]interface{}{
-				"type":    msgType,
-				"message": msg,
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-doneChan: // 检查是否已完成
-				return
-			case messageChan <- payload:
-				return
-			}
-		}
-
-		projectDir, err := resolveProjectDir(getProjectsBaseDir(), projectName)
-		if err != nil {
-			sendMessage("error", "项目目录校验失败: "+err.Error())
-			return
-		}
-		composePath := filepath.Join(projectDir, "docker-compose.yml")
-		envPath := filepath.Join(projectDir, ".env")
-
-		hostProjectDir := ""
-		if hostRoot := effectiveHostProjectRoot(); hostRoot != "" {
-			hostProjectDir = filepath.Join(hostRoot, projectName)
-		}
-		sendMessage("info", fmt.Sprintf("项目目录（容器内）: %s", projectDir))
-		if hostProjectDir != "" {
-			sendMessage("info", fmt.Sprintf("对应宿主机目录（PROJECT_ROOT）: %s", hostProjectDir))
-		} else {
-			sendMessage("warning", "未探测到 PROJECT_ROOT，宿主机映射路径未知；请确认已正确设置并挂载 PROJECT_ROOT")
-		}
-
-		// 检查项目目录是否已存在
-		if _, err := os.Stat(projectDir); err == nil {
-			_, findErr := findComposeFile(projectDir)
-			switch {
-			case findErr == nil:
-				sendMessage("error", fmt.Sprintf("项目 '%s' 已存在，如需重新部署请先删除现有项目", projectName))
-				return
-			case errors.Is(findErr, errComposeFileNotFound):
-				// 空目录采纳：仅在明确未找到 Compose 文件时继续，其余错误终止。
-				sendMessage("info", fmt.Sprintf("目录 '%s' 已存在但不含 Compose 文件，将在其中创建并继续部署", projectName))
-			default:
-				sendMessage("error", "检查项目 Compose 文件失败: "+findErr.Error())
-				return
-			}
-		} else if !os.IsNotExist(err) {
-			// 其他错误
-			sendMessage("error", "检查项目目录失败: "+err.Error())
-			return
-		}
-
-		// 创建项目目录（如果不存在）
-		if err := os.MkdirAll(projectDir, 0755); err != nil {
-			sendMessage("error", "创建项目目录失败: "+err.Error())
-			return
-		}
-
-		composeToWrite := compose
-
-		if pathErrs := validateComposeAssetPaths(composeToWrite); len(pathErrs) > 0 {
-			sendMessage("error", "Compose 路径校验失败: "+strings.Join(pathErrs, "; "))
-			return
-		}
-
-		envMap := make(map[string]string)
-		if strings.TrimSpace(envRaw) != "" {
-			if err := json.Unmarshal([]byte(envRaw), &envMap); err != nil {
-				sendMessage("warning", "解析 env 参数失败，将仅使用 dotenv: "+err.Error())
-				envMap = make(map[string]string)
-			}
-		}
-
-		dotenvText := strings.ReplaceAll(dotenvRaw, "\r\n", "\n")
-		if strings.TrimSpace(dotenvText) != "" && len(envMap) > 0 {
-			for k, v := range envMap {
-				dotenvText = upsertDotenvKeyValue(dotenvText, k, v)
-			}
-		}
-
-		allowedKeys := extractComposeInterpolationKeys(composeToWrite)
-		dotenvText = filterDotenvByAllowedKeys(dotenvText, allowedKeys)
-
-		if err := os.WriteFile(composePath, []byte(composeToWrite), 0644); err != nil {
-			sendMessage("error", "保存配置文件失败: "+err.Error())
-			return
-		}
-
-		if err := os.WriteFile(envPath, []byte(dotenvText), 0600); err != nil {
-			sendMessage("error", "保存 .env 文件失败: "+err.Error())
-			return
-		}
-
-		streamMessage := func(line string) {
-			msgType := "info"
-			if strings.Contains(line, "error") || strings.Contains(line, "Error") {
-				msgType = "error"
-			} else if strings.Contains(line, "Created") || strings.Contains(line, "Started") || strings.Contains(line, "Built") {
-				msgType = "success"
-			}
-			sendMessage(msgType, line)
-		}
-		if options.Pull {
-			sendMessage("info", "开始拉取镜像...")
-			if err := runComposeStreamLines(ctx, projectDir, []string{"compose", "pull"}, streamMessage); err != nil {
-				sendMessage("error", "拉取镜像失败: "+err.Error())
-				return
-			}
-		}
-		if options.Rebuild {
-			sendMessage("info", "开始无缓存重构镜像...")
-			if err := runComposeStreamLines(ctx, projectDir, composeBuildArgs(options), streamMessage); err != nil {
-				sendMessage("error", "重构镜像失败: "+err.Error())
-				return
-			}
-		}
-
-		sendMessage("info", "正在启动服务...")
-		upArgs := []string{"compose", "up", "-d"}
-		if options.Pull && !options.Rebuild {
-			upArgs = append(upArgs, "--pull", "always")
-		}
-		if err := runComposeStreamLines(ctx, projectDir, upArgs, streamMessage); err != nil {
-			sendMessage("error", "部署失败: "+err.Error())
-			return
-		}
-
-		// 检查容器状态
-		cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
-		if err != nil {
-			sendMessage("error", "Docker客户端初始化失败: "+err.Error())
-			return
-		}
-		defer cli.Close()
-
-		containers, err := cli.ContainerList(ctx, types.ContainerListOptions{
-			All: true,
-			Filters: filters.NewArgs(
-				filters.Arg("label", "com.docker.compose.project="+projectName),
-			),
-		})
-		if err != nil {
-			sendMessage("error", "获取容器状态失败: "+err.Error())
-			return
-		}
-
-		// 检查所有容器是否都在运行
-		allRunning := true
-		for _, container := range containers {
-			if container.State != "running" {
-				allRunning = false
-				break
-			}
-		}
-
-		if allRunning {
-			sendMessage("success", "所有服务已成功启动")
-		} else {
-			sendMessage("warning", "部分服务可能未正常启动，请检查状态")
-		}
-	}()
-
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case msg, ok := <-messageChan:
-			if !ok {
-				close(doneChan) // 标记为已完成
-				return false
-			}
-			sseWriteJSONEvent(c, nextID, "message", msg)
-			nextID++
-			return true
-		case <-c.Request.Context().Done():
-			close(doneChan)
-			return false
-		}
-	})
 }
 
 // getStackStatus 获取堆栈状态
@@ -5128,11 +5089,7 @@ func cleanProjectResources(name string) (error, string) {
 	return cleanProjectResourcesTargetContext(context.Background(), target.ProjectDir, target.ComposeProjectName)
 }
 
-func cleanProjectResourcesTarget(projectDir, composeProjectName string) (error, string) {
-	return cleanProjectResourcesTargetContext(context.Background(), projectDir, composeProjectName)
-}
-
-func cleanProjectResourcesTargetContext(parent context.Context, projectDir, composeProjectName string) (error, string) {
+func cleanProjectResourcesTargetContext(parent context.Context, projectDir, composeProjectName string) (resultErr error, warning string) {
 	if strings.TrimSpace(projectDir) == "" || !isExactComposeProjectName(composeProjectName) {
 		return fmt.Errorf("Compose 项目身份不完整"), ""
 	}
@@ -5142,15 +5099,24 @@ func cleanProjectResourcesTargetContext(parent context.Context, projectDir, comp
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
 
-	var warning string
+	submitted := false
+	defer func() {
+		if resultErr != nil && submitted && composeCommandControlFromContext(ctx) != nil {
+			resultErr = &composeCommandSubmittedError{resultErr}
+		}
+	}()
 
 	// 1. 尝试使用 docker compose down 命令停止并删除容器
 	if _, err := os.Stat(projectDir); err == nil {
 		args := composeCommandWithProjectName(composeProjectName, []string{"compose", "down"})
 		downCtx, downCancel := context.WithTimeout(ctx, time.Minute)
 		output, downErr := runDockerCombinedOutput(downCtx, projectDir, nil, args)
+		submitted = downErr == nil || composeCommandWasSubmitted(downErr)
 		downCancel()
 		if downErr != nil {
+			if composeCommandFailure(ctx, nil) != nil {
+				return downErr, ""
+			}
 			// 仅打印日志，不中断流程（后续仍有手动 ContainerRemove 兜底）
 			log.Printf("[WARN] docker compose down failed for %s: %v\nOutput: %s\n", composeProjectName, downErr, string(output))
 			warning = fmt.Sprintf("docker compose down 执行失败（已尝试兜底清理），可能残留部分网络资源: %v", downErr)
@@ -5189,6 +5155,7 @@ func cleanProjectResourcesTargetContext(parent context.Context, projectDir, comp
 			RemoveVolumes: true,
 		}
 		removeCtx, removeCancel := context.WithTimeout(ctx, 15*time.Second)
+		submitted = true
 		removeErr := cli.ContainerRemove(removeCtx, container.ID, removeOpts)
 		removeCancel()
 		if removeErr != nil {
@@ -5417,8 +5384,8 @@ func saveProjectYaml(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "无效的请求数据", err)
 		return
 	}
-	if !composeYAMLHasServices([]byte(data.Content)) {
-		respondError(c, http.StatusBadRequest, "Compose YAML 根节点必须包含非空 services 映射", nil)
+	if err := validateComposeYAMLServices([]byte(data.Content)); err != nil {
+		respondComposeConfigParseError(c, "Compose YAML 无效", err)
 		return
 	}
 

@@ -171,27 +171,40 @@ func validateNASProfile(profile NASProfile) error {
 			return fmt.Errorf("device %q must be absolute", device)
 		}
 	}
-	for label, path := range map[string]string{
-		"media": profile.LibraryPaths.Media,
-		"novel": profile.LibraryPaths.Novel,
-		"comic": profile.LibraryPaths.Comic,
-		"music": profile.LibraryPaths.Music,
-		"photo": profile.LibraryPaths.Photo,
-	} {
-		if path != "" && !filepath.IsAbs(path) {
-			return fmt.Errorf("%s library path %q must be absolute", label, path)
+	for label, paths := range profile.LibraryPaths.PathLists() {
+		for _, location := range paths {
+			if !filepath.IsAbs(location) || strings.ContainsAny(location, "\\\x00\r\n") {
+				return fmt.Errorf("%s library path %q must be an absolute path without control characters", label, location)
+			}
 		}
 	}
 	return nil
 }
 
 func normalizeNASLibraryPaths(paths NASLibraryPaths) NASLibraryPaths {
-	paths.Media = cleanAbsolutePath(paths.Media)
-	paths.Novel = cleanAbsolutePath(paths.Novel)
-	paths.Comic = cleanAbsolutePath(paths.Comic)
-	paths.Music = cleanAbsolutePath(paths.Music)
-	paths.Photo = cleanAbsolutePath(paths.Photo)
+	paths.Media = strings.Join(SplitLibraryPaths(paths.Media), ";")
+	paths.Novel = strings.Join(SplitLibraryPaths(paths.Novel), ";")
+	paths.Comic = strings.Join(SplitLibraryPaths(paths.Comic), ";")
+	paths.Music = strings.Join(SplitLibraryPaths(paths.Music), ";")
+	paths.Photo = strings.Join(SplitLibraryPaths(paths.Photo), ";")
 	return paths
+}
+
+// SplitLibraryPaths preserves the string settings contract while ensuring that
+// each library location is treated as a separate filesystem path.
+func SplitLibraryPaths(value string) []string {
+	paths := normalizeStringList(strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == '；' }), true)
+	if paths == nil {
+		return []string{}
+	}
+	return paths
+}
+
+func (paths NASLibraryPaths) PathLists() map[string][]string {
+	return map[string][]string{
+		"media": SplitLibraryPaths(paths.Media), "photo": SplitLibraryPaths(paths.Photo),
+		"music": SplitLibraryPaths(paths.Music), "comic": SplitLibraryPaths(paths.Comic), "novel": SplitLibraryPaths(paths.Novel),
+	}
 }
 
 func normalizeArchitecture(value string) string {

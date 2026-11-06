@@ -22,19 +22,32 @@ func RegisterFreeAIRoutes(r *gin.RouterGroup) {
 	group.POST("/compose/generate", generateComposeYAML)
 	group.POST("/test", testAIConnectivity)
 	group.POST("/models", listAIModels)
+	group.GET("/model-catalog", GetAIModelCatalog)
+	group.GET("/behavior-defaults", getAIBehaviorDefaults)
+	group.GET("/connections", listSavedAIConnections)
+	group.POST("/connections", saveSavedAIConnection)
+	group.POST("/connections/draft/test", testDraftAIConnection)
+	group.POST("/connections/draft/models", listDraftAIConnectionModels)
+	group.POST("/connections/:connection/test", testSavedAIConnection)
+	group.POST("/connections/:connection/models", listSavedAIConnectionModels)
+	group.POST("/connections/:connection/default", changeSavedAIConnection)
+	group.DELETE("/connections/:connection", changeSavedAIConnection)
 }
 
 type aiTestRequest struct {
+	Protocol    *string  `json:"protocol"`
 	Enabled     *bool    `json:"enabled"`
 	BaseUrl     *string  `json:"baseUrl"`
 	ApiKey      *string  `json:"apiKey"`
 	Model       *string  `json:"model"`
 	Temperature *float64 `json:"temperature"`
+	ProbeTools  bool     `json:"probeTools"`
 }
 
 type aiModelsRequest struct {
-	BaseUrl *string `json:"baseUrl"`
-	ApiKey  *string `json:"apiKey"`
+	Protocol *string `json:"protocol"`
+	BaseUrl  *string `json:"baseUrl"`
+	ApiKey   *string `json:"apiKey"`
 }
 
 func testAIConnectivity(c *gin.Context) {
@@ -64,15 +77,30 @@ func testAIConnectivity(c *gin.Context) {
 	if req.Model != nil {
 		model = strings.TrimSpace(*req.Model)
 	}
-	apiKey := settings.GetAIAPIKey()
-	if req.ApiKey != nil {
-		apiKey = strings.TrimSpace(*req.ApiKey)
+	protocol := settings.EffectiveAIProtocol(s)
+	if req.Protocol != nil {
+		protocol = strings.TrimSpace(*req.Protocol)
 	}
-	if baseURL == "" || model == "" || apiKey == "" {
-		respondError(c, http.StatusBadRequest, "AI baseUrl/model/apiKey is required", nil)
+	if err := settings.ValidateAIProtocol(protocol); err != nil {
+		respondError(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
-	if _, err := aihttp.ChatCompletionsURL(baseURL); err != nil {
+	var apiKey string
+	var keyErr error
+	if req.ApiKey != nil {
+		apiKey = strings.TrimSpace(*req.ApiKey)
+	} else {
+		apiKey, keyErr = settings.ResolveAIAPIKeyForBaseURL(baseURL)
+	}
+	if keyErr != nil {
+		respondError(c, http.StatusBadRequest, keyErr.Error(), nil)
+		return
+	}
+	if baseURL == "" || model == "" {
+		respondError(c, http.StatusBadRequest, "AI baseUrl/model is required", nil)
+		return
+	}
+	if _, err := aihttp.CompletionURL(baseURL, protocol); err != nil {
 		respondError(c, http.StatusBadRequest, "AI baseUrl is invalid", err)
 		return
 	}
@@ -87,7 +115,7 @@ func testAIConnectivity(c *gin.Context) {
 		temperature = 2
 	}
 	result := runAIDiagnostic(c.Request.Context(), aiDiagnosticConfig{
-		BaseURL: baseURL, APIKey: apiKey, Model: model, Temperature: temperature,
+		BaseURL: baseURL, APIKey: apiKey, Model: model, Temperature: temperature, Protocol: protocol, ProbeTools: req.ProbeTools,
 	}, aihttp.New(aihttp.DiagnosticPolicy()), aihttp.New(aihttp.UtilityPolicy()))
 	c.JSON(http.StatusOK, result)
 }
@@ -107,20 +135,40 @@ func listAIModels(c *gin.Context) {
 	if req.BaseUrl != nil {
 		baseURL = strings.TrimSpace(*req.BaseUrl)
 	}
-	apiKey := settings.GetAIAPIKey()
-	if req.ApiKey != nil {
-		apiKey = strings.TrimSpace(*req.ApiKey)
+	protocol := settings.EffectiveAIProtocol(s)
+	if req.Protocol != nil {
+		protocol = strings.TrimSpace(*req.Protocol)
 	}
-	if baseURL == "" || apiKey == "" {
-		respondError(c, http.StatusBadRequest, "AI baseUrl/apiKey 不能为空", nil)
+	if err := settings.ValidateAIProtocol(protocol); err != nil {
+		respondError(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
-	result, err := aihttp.New(aihttp.DiagnosticPolicy()).Models(c.Request.Context(), baseURL, apiKey)
+	var apiKey string
+	var keyErr error
+	if req.ApiKey != nil {
+		apiKey = strings.TrimSpace(*req.ApiKey)
+	} else {
+		apiKey, keyErr = settings.ResolveAIAPIKeyForBaseURL(baseURL)
+	}
+	if keyErr != nil {
+		respondError(c, http.StatusBadRequest, keyErr.Error(), nil)
+		return
+	}
+	if baseURL == "" {
+		respondError(c, http.StatusBadRequest, "AI baseUrl 不能为空", nil)
+		return
+	}
+	result, err := aihttp.New(aihttp.DiagnosticPolicy()).WithProtocol(protocol).Models(c.Request.Context(), baseURL, apiKey)
 	if err != nil {
 		respondAIModelsError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"models": parseAIModelIDs(result.Body)})
+	metadata := settings.ParseAIProviderModelMetadata(result.Body)
+	if err := settings.SaveAIProviderModelMetadata(c.Request.Context(), baseURL, protocol, metadata); err != nil {
+		respondError(c, http.StatusInternalServerError, "保存模型限额失败，请重试", nil)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"models": parseAIModelIDs(result.Body), "metadata": metadata})
 }
 
 func respondAIModelsError(c *gin.Context, err error) {
@@ -138,7 +186,9 @@ func respondAIModelsError(c *gin.Context, err error) {
 
 func parseAIModelIDs(body []byte) []string {
 	var payload struct {
-		Data []struct{ ID string `json:"id"` } `json:"data"`
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return []string{}

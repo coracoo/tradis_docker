@@ -123,11 +123,13 @@ const iconStyle = computed(() => ({
 }
 
 .action-btn {
+  min-height: var(--control-height);
   padding: 8px 16px;
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
+  font-family: inherit;
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
@@ -135,7 +137,7 @@ const iconStyle = computed(() => ({
 }
 
 .action-btn:hover {
-  background: var(--color-primary-600);
-  transform: translateY(-1px);
+  background: var(--action-primary-hover);
 }
+.action-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 </style>

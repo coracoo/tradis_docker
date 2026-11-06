@@ -3,7 +3,7 @@
     <!-- 侧边栏 -->
     <AppSidebar 
       :collapsed="sidebarCollapsed"
-      :hidden="isMobile() && sidebarHidden"
+      :hidden="mobileMode && sidebarHidden"
       @toggle-collapse="toggleSidebarCollapse"
       @close="closeSidebar"
     />
@@ -115,6 +115,8 @@ const isMobile = () => window.innerWidth <= 768
 // 侧边栏状态 - 根据屏幕宽度设置初始值
 const sidebarCollapsed = ref(false)
 const sidebarHidden = ref(isMobile()) // 移动端默认隐藏，桌面端默认显示
+const mobileMode = ref(isMobile())
+let desktopCollapsed = false
 
 // 弹窗状态
 const showQuickActions = ref(false)
@@ -178,13 +180,17 @@ function openSearch() {
 
 // 初始化响应式状态
 function initResponsive() {
-  if (isMobile()) {
+  const mobile = isMobile()
+  if (mobile === mobileMode.value) return
+  if (mobile) {
+    desktopCollapsed = sidebarCollapsed.value
     sidebarCollapsed.value = false
     sidebarHidden.value = true
   } else {
-    sidebarCollapsed.value = false
+    sidebarCollapsed.value = desktopCollapsed
     sidebarHidden.value = false
   }
+  mobileMode.value = mobile
 }
 
 // 切换侧边栏折叠（桌面端）
@@ -252,6 +258,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: margin-left var(--shell-transition-duration) ease;
 }
 
 .layout-main.sidebar-collapsed {
@@ -259,21 +266,24 @@ onUnmounted(() => {
 }
 
 .layout-main :deep(.header) {
-  flex: 0 0 64px;
+  flex: 0 0 var(--shell-header-height);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout-main { transition: none; }
 }
 
 /* 页面内容 */
 .layout-content {
-  --layout-grid-line: color-mix(in srgb, var(--text-primary, #132033) 3.5%, transparent);
   flex: 1;
   min-height: 0;
   overflow: hidden;
   padding: 24px;
-  background-color: var(--bg-secondary, #eef3f7);
+  background-color: var(--workspace-bg, var(--bg-secondary));
   background-image:
-    linear-gradient(90deg, var(--layout-grid-line) 1px, transparent 1px),
-    linear-gradient(180deg, var(--layout-grid-line) 1px, transparent 1px);
-  background-size: 28px 28px;
+    linear-gradient(var(--workspace-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--workspace-grid-line) 1px, transparent 1px);
+  background-size: 24px 24px;
 }
 
 .layout-content:has(.resource-workbench) {
@@ -404,7 +414,6 @@ onUnmounted(() => {
     background: var(--bg-secondary);
   }
 
-  .content-wrapper :deep(.overview-page),
   .content-wrapper :deep(.settings-page),
   .content-wrapper :deep(.nas-store-page),
   .content-wrapper :deep(.github-apps-page) {

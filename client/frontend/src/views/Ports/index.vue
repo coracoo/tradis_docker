@@ -253,23 +253,27 @@ async function refreshData() {
   }
 }
 
+let portsGeneration = 0
+const protocolGeneration = { tcp: 0, udp: 0 }
 async function loadPorts() {
+  const current = ++portsGeneration
   try {
     const [tcpRes, udpRes] = await Promise.all([
       loadProtocolPorts('tcp', tcpPage.value),
       loadProtocolPorts('udp', udpPage.value)
     ])
+    if (current !== portsGeneration || !tcpRes || !udpRes) return
 
     stats.used = (tcpRes?.used || 0) + (udpRes?.used || 0)
     stats.available = (tcpRes?.available || 0) + (udpRes?.available || 0)
     stats.total = stats.used + stats.available
   } catch (err) {
-    console.error('加载端口失败:', err)
-    toast.error('加载端口失败')
+    if (current === portsGeneration) toast.error('加载端口失败')
   }
 }
 
 async function loadProtocolPorts(protocol, page) {
+  const current = ++protocolGeneration[protocol]
   if (protocol === 'tcp') tcpLoading.value = true
   if (protocol === 'udp') udpLoading.value = true
 
@@ -284,6 +288,7 @@ async function loadProtocolPorts(protocol, page) {
       start: portRange.start,
       end: portRange.end
     })
+    if (current !== protocolGeneration[protocol]) return null
     const items = res.items || []
     if (protocol === 'tcp') {
       tcpTotal.value = res.total || 0
@@ -294,8 +299,10 @@ async function loadProtocolPorts(protocol, page) {
     }
     return res
   } finally {
-    if (protocol === 'tcp') tcpLoading.value = false
-    if (protocol === 'udp') udpLoading.value = false
+    if (current === protocolGeneration[protocol]) {
+      if (protocol === 'tcp') tcpLoading.value = false
+      if (protocol === 'udp') udpLoading.value = false
+    }
   }
 }
 
@@ -307,9 +314,11 @@ async function loadMoreProtocol(protocol) {
   if (loadingRef.value || portsRef.value.length >= totalRef.value) return
 
   pageRef.value += 1
+  const current = protocolGeneration[protocol] + 1
   try {
     await loadProtocolPorts(protocol, pageRef.value)
   } catch (err) {
+    if (current !== protocolGeneration[protocol]) return
     pageRef.value -= 1
     console.error(`加载 ${protocol.toUpperCase()} 端口失败:`, err)
     toast.error(`加载 ${protocol.toUpperCase()} 端口失败`)
@@ -453,6 +462,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  portsGeneration++; protocolGeneration.tcp++; protocolGeneration.udp++
   if (searchTimeout) {
     clearTimeout(searchTimeout)
     searchTimeout = null
@@ -463,9 +473,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .ports-workbench {
   --resource-accent: var(--color-primary-500);
-  --resource-accent-strong: var(--color-primary-700);
+  --resource-accent-strong: var(--status-primary-fg);
   --resource-accent-soft: var(--color-primary-100);
-  --resource-row-hover: color-mix(in srgb, var(--color-primary-500) 6%, var(--bg-elevated));
+  --resource-row-hover: var(--bg-hover);
 }
 
 .resource-rail {
@@ -629,7 +639,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
+  min-height: var(--control-height);
   padding: 0 16px;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -638,24 +648,27 @@ onBeforeUnmount(() => {
 }
 
 .btn-default {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-secondary);
+  border: 1px solid var(--action-secondary-border);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
 }
 
 .btn-default:hover {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-hover);
 }
 
 .btn-primary {
-  border: 1px solid var(--color-primary-700);
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  border: 1px solid var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, var(--color-primary-600), var(--color-primary-700));
+  border-color: var(--action-primary-hover);
+  background: var(--action-primary-hover);
 }
+
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
 
 .btn-primary:disabled {
   cursor: wait;
@@ -670,8 +683,8 @@ onBeforeUnmount(() => {
   width: 14px;
   height: 14px;
   margin-top: -7px;
-  border: 2px solid color-mix(in srgb, var(--text-inverse) 32%, transparent);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: resource-refresh-spin 0.7s linear infinite;
 }

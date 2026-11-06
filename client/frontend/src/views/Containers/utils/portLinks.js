@@ -3,7 +3,6 @@
 // Docker 对同一端口会分别返回 IPv4/IPv6 两条记录，按 PublicPort:PrivatePort 去重。
 export function buildPortLinks (ports) {
   if (!ports || ports.length === 0) return []
-  const host = window.location.hostname || '127.0.0.1'
   const seen = new Set()
   const links = []
   for (const port of ports) {
@@ -11,7 +10,23 @@ export function buildPortLinks (ports) {
     const key = `${port.PublicPort}:${port.PrivatePort}`
     if (seen.has(key)) continue
     seen.add(key)
-    links.push({ label: key, url: `http://${host}:${port.PublicPort}` })
+    const url = buildPortUrl(port.PublicPort, port.Type || 'tcp')
+    if (url) links.push({ label: key, url })
   }
   return links
+}
+
+// Browsers can open single TCP endpoints only; UDP and ranges have no web URL.
+export function buildPortUrl(port, transport = 'tcp', hostname = window.location.hostname) {
+  const number = Number(port)
+  if (String(transport).toLowerCase() !== 'tcp' || !Number.isInteger(number) || number < 1 || number > 65535) return ''
+  const host = String(hostname || '127.0.0.1').trim()
+  if (!host || /[\s/@?#\\]/.test(host)) return ''
+  const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+  try {
+    const url = new URL(`${number === 443 || number === 8443 ? 'https' : 'http'}://${authority}:${number}`)
+    return url.origin
+  } catch {
+    return ''
+  }
 }

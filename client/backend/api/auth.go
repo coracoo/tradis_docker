@@ -6,11 +6,10 @@ import (
 	"dockerpanel/backend/pkg/database"
 	"encoding/json"
 	"errors"
-	"log"
+	"io"
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -24,37 +23,56 @@ import (
 
 var jwtSecret []byte
 
+// An early rejection with a large unread body (expired session during a ZIP
+// upload) makes Go close the connection with pending data; the RST discards
+// the real status on the proxy side, which then reports a fake 500. Drain
+// bounded bodies before replying so the client sees the actual code. An
+// unauthenticated sender must not hold this rejection open with a slow body.
+func drainRequestBody(c *gin.Context) {
+	if c.Request.Body == nil || c.Request.Body == http.NoBody {
+		return
+	}
+	const maxDrain = 48 << 20
+	controller := http.NewResponseController(c.Writer)
+	closeConnection := func() {
+		c.Request.Close = true
+		c.Header("Connection", "close")
+		// Leave failed reads expired, including net/http's final body cleanup.
+		_ = controller.SetReadDeadline(time.Now())
+	}
+	if c.Request.ContentLength > maxDrain {
+		closeConnection()
+		return
+	}
+	if err := controller.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		// Custom transports that cannot bound reads must not be drained.
+		closeConnection()
+		return
+	}
+	read, err := io.Copy(io.Discard, io.LimitReader(c.Request.Body, maxDrain+1))
+	if err != nil || read > maxDrain {
+		closeConnection()
+		return
+	}
+	_ = controller.SetReadDeadline(time.Time{})
+}
+
 type loginRateState struct {
 	windowStart time.Time
 	count       int
 }
 
-var (
-	loginRateMu     sync.Mutex
-	loginRateByIP   = map[string]loginRateState{}
-	loginRateLimit  = 20
-	loginRateWindow = time.Minute
-)
-
 func init() {
-	secret := os.Getenv("JWT_SECRET")
-
-	if secret == "" {
-		// 生产环境必须设置JWT_SECRET
-		if os.Getenv("GIN_MODE") == "release" {
-			log.Fatal("[FATAL] JWT_SECRET environment variable must be set in production mode")
-		}
-
-		// 开发环境使用警告但仍允许启动（为了向后兼容）
-		log.Println("[WARNING] JWT_SECRET not set, using temporary key. DO NOT USE IN PRODUCTION!")
-		secret = "dev_temporary_key_change_me_" + time.Now().Format("20060102")
+	// A random import-time key keeps unit tests and non-HTTP admin commands
+	// usable. main performs mandatory runtime validation before opening a port.
+	var err error
+	jwtSecret, err = config.RandomClientAuthKey()
+	if err != nil {
+		panic(err)
 	}
-
-	if len(secret) < 32 {
-		log.Println("[WARNING] JWT_SECRET should be at least 32 characters for security")
+	if secret := os.Getenv("JWT_SECRET"); len(secret) >= 32 && !strings.HasPrefix(secret, "dev_temporary_key_change_me_") {
+		jwtSecret = []byte(secret)
 	}
-
-	jwtSecret = []byte(secret)
 }
 
 type LoginRequest struct {
@@ -74,10 +92,7 @@ type UpdateUsernameRequest struct {
 
 // isSecureConnection 判断当前请求是否通过 HTTPS（含反向代理场景）
 func isSecureConnection(c *gin.Context) bool {
-	if c.Request.TLS != nil {
-		return true
-	}
-	return strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+	return config.EffectiveRequestScheme(c.Request) == "https"
 }
 
 func RegisterAuthRoutes(r *gin.Engine) {
@@ -93,44 +108,13 @@ func RegisterAuthRoutes(r *gin.Engine) {
 	}
 }
 
-func loginRateLimitMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		now := time.Now()
-		ip := strings.TrimSpace(c.ClientIP())
-
-		loginRateMu.Lock()
-		state := loginRateByIP[ip]
-		if state.windowStart.IsZero() || now.Sub(state.windowStart) >= loginRateWindow {
-			state = loginRateState{windowStart: now}
-		}
-		if len(loginRateByIP) > 1024 {
-			for key, item := range loginRateByIP {
-				if now.Sub(item.windowStart) >= loginRateWindow {
-					delete(loginRateByIP, key)
-				}
-			}
-		}
-		state.count++
-		loginRateByIP[ip] = state
-		limited := state.count > loginRateLimit
-		loginRateMu.Unlock()
-
-		if limited {
-			respondError(c, http.StatusTooManyRequests, "Too many login attempts, please try again later", nil)
-			c.Abort()
-			return
-		}
-		c.Next()
-	}
-}
-
 func validateNewPassword(password string) error {
 	return database.ValidateAdminPassword(password)
 }
 
 func login(c *gin.Context) {
 	var req LoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindLoginRequest(c, &req); err != nil {
 		respondError(c, http.StatusBadRequest, "Invalid request", err)
 		return
 	}
@@ -146,21 +130,6 @@ func login(c *gin.Context) {
 	} else if err != nil {
 		respondError(c, http.StatusInternalServerError, "Database error", err)
 		return
-	}
-
-	// Debug: 观测密码存储形态（前缀与长度）- 仅在非生产环境记录
-	if !config.IsProduction() {
-		func() {
-			if storedPassword == "" {
-				log.Printf("[AUTH] user=%s no password stored", req.Username)
-			} else {
-				prefix := storedPassword
-				if len(prefix) > 7 {
-					prefix = prefix[:7]
-				}
-				log.Printf("[AUTH] user=%s stored pw len=%d prefix=%s", req.Username, len(storedPassword), prefix)
-			}
-		}()
 	}
 
 	if bcrypt.CompareHashAndPassword([]byte(storedPassword), []byte(req.Password)) != nil {
@@ -243,6 +212,7 @@ func changePassword(c *gin.Context) {
 		respondError(c, http.StatusConflict, "Password changed concurrently, please sign in again", affectedErr)
 		return
 	}
+	clientTerminalSessions.revokeBefore(userID, tokenVersion+1)
 
 	tokenString, err := issueClientToken(userID, username, tokenVersion+1)
 	if err != nil {
@@ -321,6 +291,7 @@ func changeUsername(c *gin.Context) {
 		respondError(c, http.StatusConflict, "Account changed concurrently, please sign in again", affectedErr)
 		return
 	}
+	clientTerminalSessions.revokeBefore(userID, tokenVersion+1)
 
 	tokenString, err := issueClientToken(userID, newUsername, tokenVersion+1)
 	if err != nil {
@@ -364,6 +335,7 @@ func getCurrentUser(c *gin.Context) {
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString := c.GetHeader("Authorization")
+		usingCookie := strings.TrimSpace(tokenString) == ""
 		// 优先从 Cookie 获取 Token（SSE/EventSource 会自动携带 Cookie）
 		if tokenString == "" {
 			if cookieToken, err := c.Cookie("token"); err == nil {
@@ -371,7 +343,14 @@ func AuthMiddleware() gin.HandlerFunc {
 			}
 		}
 		if tokenString == "" {
+			drainRequestBody(c)
 			respondError(c, http.StatusUnauthorized, "Authorization header required", nil)
+			c.Abort()
+			return
+		}
+		if usingCookie && config.RequestNeedsOriginProof(c.Request) && !config.TrustedRequestOrigin(c.Request, config.GetCORSOrigins()) {
+			drainRequestBody(c)
+			respondErrorWithCode(c, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "此操作需要可信的同源请求；API 客户端请使用 Bearer 认证", nil)
 			c.Abort()
 			return
 		}
@@ -389,6 +368,7 @@ func AuthMiddleware() gin.HandlerFunc {
 		}, jwt.WithJSONNumber())
 
 		if err != nil || !token.Valid {
+			drainRequestBody(c)
 			respondError(c, http.StatusUnauthorized, "Invalid token", nil)
 			c.Abort()
 			return
@@ -396,6 +376,7 @@ func AuthMiddleware() gin.HandlerFunc {
 
 		claims, ok := token.Claims.(jwt.MapClaims)
 		if !ok {
+			drainRequestBody(c)
 			respondError(c, http.StatusUnauthorized, "Invalid token claims", nil)
 			c.Abort()
 			return
@@ -429,6 +410,9 @@ func AuthMiddleware() gin.HandlerFunc {
 		c.Set("username", username)
 		c.Set("user_id", userID)
 		c.Set("token_version", currentTokenVersion)
+		if expiration, err := claims.GetExpirationTime(); err == nil && expiration != nil {
+			c.Set("session_expires_at", expiration.Time)
+		}
 		c.Next()
 	}
 }

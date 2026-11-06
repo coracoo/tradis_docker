@@ -4,7 +4,7 @@ import "strings"
 
 const (
 	ManifestVersion      = 1
-	CompilerVersion      = "1.0.1"
+	CompilerVersion      = "1.0.2"
 	MaxComposeBytes      = 2 << 20
 	MaxSourceFileBytes   = 1 << 20
 	MaxBundleBytes       = 8 << 20

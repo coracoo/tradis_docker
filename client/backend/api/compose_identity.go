@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"dockerpanel/backend/pkg/database"
+	"dockerpanel/backend/pkg/deployment"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
@@ -137,6 +138,21 @@ func managedComposeRelativePath(projectDir string) (string, error) {
 }
 
 func resolveManagedComposeIdentity(projectDir string, observedNames []string, occupiedNames map[string]struct{}) (resolvedComposeIdentity, error) {
+	return resolveManagedComposeIdentityWithContext(context.Background(), projectDir, observedNames, occupiedNames)
+}
+
+func resolveManagedComposeIdentityWithContext(ctx context.Context, projectDir string, observedNames []string, occupiedNames map[string]struct{}) (resolvedComposeIdentity, error) {
+	return resolveManagedComposeIdentityWithEvidence(ctx, projectDir, observedNames, occupiedNames, nil)
+}
+
+// scan is display evidence only. Mutations always use the live resolver above;
+// both paths share identity selection and conflict policy below.
+func resolveManagedComposeIdentityWithEvidence(ctx context.Context, projectDir string, observedNames []string, occupiedNames map[string]struct{}, scan *composeScanIdentity) (resolvedComposeIdentity, error) {
+	if scan != nil {
+		if err := ctx.Err(); err != nil {
+			return resolvedComposeIdentity{}, err
+		}
+	}
 	relativePath, err := managedComposeRelativePath(projectDir)
 	if err != nil {
 		return resolvedComposeIdentity{}, err
@@ -146,14 +162,26 @@ func resolveManagedComposeIdentity(projectDir string, observedNames []string, oc
 		return resolvedComposeIdentity{}, fmt.Errorf("%w: 路径 %s 对应多个 Docker 项目 %s", errComposeIdentityConflict, relativePath, strings.Join(observed, ", "))
 	}
 
-	stored, found, err := database.GetComposeProjectIdentity(database.LocalEnvironmentID, relativePath)
+	var stored database.ComposeProjectIdentity
+	var found bool
+	if scan == nil {
+		stored, found, err = database.GetComposeProjectIdentity(database.LocalEnvironmentID, relativePath)
+	} else {
+		for _, record := range scan.bindings {
+			if record.RelativePath == relativePath {
+				stored, found = record, true
+				break
+			}
+		}
+		// A display claim must also reject one live name addressing two paths.
+		if _, err = observedComposeProjectNamesFromContainers(scan.containers, projectDir); err != nil {
+			return resolvedComposeIdentity{}, err
+		}
+	}
 	if err != nil {
 		return resolvedComposeIdentity{}, err
 	}
-	if found {
-		if len(observed) == 1 && observed[0] != stored.ComposeProjectName {
-			return resolvedComposeIdentity{}, fmt.Errorf("%w: 已保存 %s，Docker 观察到 %s", errComposeIdentityConflict, stored.ComposeProjectName, observed[0])
-		}
+	if found && (len(observed) == 0 || observed[0] == stored.ComposeProjectName) {
 		return resolvedComposeIdentity{
 			RelativePath: relativePath, ComposeProjectName: stored.ComposeProjectName, Source: stored.Source,
 		}, nil
@@ -173,14 +201,18 @@ func resolveManagedComposeIdentity(projectDir string, observedNames []string, oc
 		}
 	}
 	if name == "" {
-		composePath, findErr := findComposeFile(projectDir)
-		if findErr == nil {
-			if content, readErr := os.ReadFile(composePath); readErr == nil {
-				name = composeProjectNameFromYAML(content)
-				if name != "" {
-					source = "yaml"
+		if scan != nil {
+			name = scan.documents.project(projectDir).name
+		} else {
+			composePath, findErr := findComposeFile(projectDir)
+			if findErr == nil {
+				if content, readErr := os.ReadFile(composePath); readErr == nil {
+					name = composeProjectNameFromYAML(content)
 				}
 			}
+		}
+		if name != "" {
+			source = "yaml"
 		}
 	}
 	if name == "" {
@@ -190,15 +222,76 @@ func resolveManagedComposeIdentity(projectDir string, observedNames []string, oc
 		}
 	}
 	if name == "" {
-		name = deriveGeneratedComposeProjectName(relativePath, composeIdentityOccupiedNames(occupiedNames))
+		occupied := occupiedNames
+		if scan == nil {
+			occupied = composeIdentityOccupiedNames(occupiedNames)
+		} else {
+			occupied = make(map[string]struct{}, len(occupiedNames)+len(scan.bindings))
+			for value := range occupiedNames {
+				occupied[value] = struct{}{}
+			}
+			for _, binding := range scan.bindings {
+				occupied[binding.ComposeProjectName] = struct{}{}
+			}
+		}
+		name = deriveGeneratedComposeProjectName(relativePath, occupied)
 		source = "generated"
 	}
 
 	record := database.ComposeProjectIdentity{
 		EnvironmentID: database.LocalEnvironmentID, RelativePath: relativePath, ComposeProjectName: name, Source: source,
 	}
-	if err := database.UpsertComposeProjectIdentity(record); err != nil {
+	var obsolete []database.ComposeProjectIdentity
+	if found {
+		obsolete = append(obsolete, stored)
+	}
+	var bindings []database.ComposeProjectIdentity
+	if scan == nil {
+		bindings, err = database.ListComposeProjectIdentities(database.LocalEnvironmentID)
+	} else {
+		bindings = scan.bindings
+	}
+	if err != nil {
 		return resolvedComposeIdentity{}, err
+	}
+	for _, binding := range bindings {
+		if binding.ComposeProjectName != name || binding.RelativePath == relativePath {
+			continue
+		}
+		previousDir, pathErr := deployment.ResolveWithinRoot(getProjectsBaseDir(), binding.RelativePath)
+		if pathErr != nil {
+			return resolvedComposeIdentity{}, fmt.Errorf("%w: 旧目录无法读取", errComposeIdentityConflict)
+		}
+		if _, statErr := os.Lstat(previousDir); !errors.Is(statErr, os.ErrNotExist) {
+			return resolvedComposeIdentity{}, fmt.Errorf("%w: 项目名 %s 已用于目录 %s", errComposeIdentityConflict, name, binding.RelativePath)
+		}
+		previousNames, observeErr := composeIdentityObservedNames(ctx, previousDir, scan)
+		if observeErr != nil || len(previousNames) != 0 {
+			return resolvedComposeIdentity{}, fmt.Errorf("%w: 旧目录仍有容器或当前无法确认其状态", errComposeIdentityConflict)
+		}
+		obsolete = append(obsolete, binding)
+	}
+	if len(obsolete) > 0 && len(observed) > 0 {
+		currentNames, observeErr := composeIdentityObservedNames(ctx, projectDir, scan)
+		if observeErr != nil || len(currentNames) != 1 || currentNames[0] != name {
+			return resolvedComposeIdentity{}, fmt.Errorf("%w: 当前 Docker 项目记录已变化", errComposeIdentityConflict)
+		}
+	}
+	if scan == nil {
+		if err := database.UpsertComposeProjectIdentity(record, obsolete...); err != nil {
+			return resolvedComposeIdentity{}, err
+		}
+	} else {
+		// A fresh first-listed generated name must stay stable for later live
+		// operations, including hash collisions with unrelated Docker projects.
+		// This insert-only reservation cannot replace any path/name claim. All
+		// other display reconciliation remains local to this scan.
+		if source == "generated" && !found && len(obsolete) == 0 {
+			if err := database.ReserveGeneratedComposeProjectIdentity(ctx, record); err != nil {
+				return resolvedComposeIdentity{}, err
+			}
+		}
+		scan.remember(record, obsolete)
 	}
 	return resolvedComposeIdentity{RelativePath: relativePath, ComposeProjectName: name, Source: source}, nil
 }
@@ -216,6 +309,10 @@ func observedComposeProjectNamesForPath(ctx context.Context, projectDir string) 
 	if err != nil {
 		return nil, err
 	}
+	return observedComposeProjectNamesFromContainers(containers, projectDir)
+}
+
+func observedComposeProjectNamesFromContainers(containers []types.Container, projectDir string) ([]string, error) {
 	wanted := filepath.Clean(projectDir)
 	observed := make([]string, 0)
 	for _, container := range containers {
@@ -231,6 +328,25 @@ func observedComposeProjectNamesForPath(ctx context.Context, projectDir string) 
 			observed = append(observed, projectName)
 		}
 	}
+	// One Compose project name must not address live containers in two paths.
+	for _, container := range containers {
+		name := strings.TrimSpace(container.Labels["com.docker.compose.project"])
+		for _, current := range observed {
+			if name != current {
+				continue
+			}
+			rawPath := strings.TrimSpace(container.Labels["com.docker.compose.project.working_dir"])
+			if rawPath == "" {
+				files := strings.TrimSpace(container.Labels["com.docker.compose.project.config_files"])
+				if files != "" {
+					rawPath = filepath.Dir(strings.Split(files, ",")[0])
+				}
+			}
+			if rawPath != "" && filepath.Clean(canonicalComposeObservedProjectPath(rawPath, name)) != wanted {
+				return nil, fmt.Errorf("%w: 项目名 %s 对应多个容器目录", errComposeIdentityConflict, name)
+			}
+		}
+	}
 	return uniqueValidComposeProjectNames(observed), nil
 }
 
@@ -238,8 +354,11 @@ func composeOperationTargetFromDirectory(ctx context.Context, projectDir string)
 	// Docker may be temporarily unavailable. File operations can still use
 	// persisted/config evidence, but available runtime evidence is checked on
 	// every resolution so stale mappings cannot target another stack.
-	observed, _ := observeComposeProjectNames(ctx, projectDir)
-	identity, err := resolveManagedComposeIdentity(projectDir, observed, nil)
+	observed, observeErr := observeComposeProjectNames(ctx, projectDir)
+	if errors.Is(observeErr, errComposeIdentityConflict) {
+		return composeOperationTarget{}, observeErr
+	}
+	identity, err := resolveManagedComposeIdentityWithContext(ctx, projectDir, observed, nil)
 	if err != nil {
 		return composeOperationTarget{}, err
 	}

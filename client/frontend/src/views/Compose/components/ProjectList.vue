@@ -4,6 +4,7 @@
     :rows="projects"
     table-key="compose-v2"
     :row-key="composeProjectIdentity"
+    :row-class="project => ({ 'is-checked': checkedIds.includes(composeProjectIdentity(project)) })"
     :selected-key="selectedName"
     :loading="loading"
     aria-label="Compose 项目列表"
@@ -28,7 +29,7 @@
         class="compose-batch-check"
         type="checkbox"
         :checked="checkedIds.includes(composeProjectIdentity(project))"
-        :disabled="Boolean(project.isSelf || project.identityError)"
+        :disabled="Boolean(project.isSelf || project.identityError) || !canLifecycle(project)"
         :title="project.identityError || (project.isSelf ? '项目本身不允许批量操作' : '勾选后可批量启动/停止')"
         @click.stop
         @change="emit('toggle-check', composeProjectIdentity(project))"
@@ -47,7 +48,7 @@
     <template #cell-name="{ row: project }">
       <div class="name-wrapper">
         <span class="resource-kind compose">
-          <DynamicIcon name="compose" :size="16" class="project-icon-small" />
+          <DynamicIcon :name="project.type === 'container' ? 'container' : 'compose'" :size="16" class="project-icon-small" />
         </span>
         <span class="resource-name-copy">
           <strong>{{ project.name }}</strong>
@@ -55,9 +56,9 @@
           <small v-if="duplicateName(project) && project.path" :title="project.path">
             {{ shortPathLabel(project.path) }}
           </small>
-          <small>{{ project.type === 'container' ? '独立容器' : `${project.containers?.length || 0} 个服务` }}</small>
         </span>
-        <span v-if="project.gitSource" class="git-tag" :title="project.gitSource.repoUrl">Git</span>
+        <span v-if="project.type === 'container'" data-resource-badge="standalone">独立容器</span>
+        <span v-if="project.gitSource" class="git-tag" data-resource-badge="git" :title="project.gitSource.repoUrl">Git</span>
         <span v-if="project.isSelf" class="self-tag">达咩</span>
         <span v-if="project.invalidName" class="invalid-name-tag" :title="project.invalidReason">名称不规范</span>
 		<span v-if="project.identityError" class="invalid-name-tag" :title="project.identityError">身份冲突</span>
@@ -69,6 +70,7 @@
               v-if="!isRemoteEnvironment && project.updateAvailable && !project.isSelf && project.type !== 'container'"
               v-ripple
               class="update-btn"
+              data-resource-action="update"
               :disabled="isProcessing(project)"
               @click.stop="handleAction('update', project)"
             >
@@ -80,17 +82,8 @@
     </template>
 
     <template #cell-remark="{ row: project }">
-      <button
-        v-if="!isRemoteEnvironment"
-        type="button"
-        class="remark-button"
-        :data-testid="`compose-remark-${project.name}`"
-        :title="project.remark || '添加备注'"
-        @click.stop="handleAction('remark', project)"
-      >
-        <span>{{ project.remark || '-' }}</span>
-        <DynamicIcon name="edit" :size="13" />
-      </button>
+      <InlineRemarkInput v-if="!isRemoteEnvironment" :value="project.remark || ''" :label="`${project.name} 备注`" :data-testid="`compose-remark-${project.name}`" :save="value => saveRemark(project, value)" />
+      <span v-else>{{ project.remark || '-' }}</span>
     </template>
 
     <template #cell-containerCount="{ row: project }">
@@ -102,7 +95,7 @@
             <div v-else class="resource-usage-cell">
               <span class="resource-metric">
                 <b class="resource-metric-label">CPU</b>
-                <span class="resource-metric-value">{{ formatStatPercent(project.ResourceStats?.cpu_percent) }}</span>
+                <span class="resource-metric-value">{{ formatCPUPercent(project.ResourceStats) }}</span>
               </span>
               <span class="resource-metric">
                 <b class="resource-metric-label">MEM</b>
@@ -129,12 +122,13 @@
 
     <template #cell-actions="{ row: project }">
       <div v-if="rowHasActions(project)" class="cell-actions">
-            <div class="action-buttons compact-actions">
+            <ResourceRowActions class="action-buttons compact-actions">
               <template v-if="!project.isSelf">
               <button 
                 v-if="canLifecycle(project) && getStatusText(project) === '运行中'"
                 v-ripple
                 class="table-btn stop" 
+                data-resource-action="stop"
                 title="停止" 
                 :disabled="isProcessing(project)"
                 @click.stop="handleAction('stop', project)"
@@ -146,6 +140,7 @@
                 v-if="canLifecycle(project) && getStatusText(project) !== '运行中'"
                 v-ripple
                 class="table-btn success" 
+                data-resource-action="start"
                 title="启动" 
                 :disabled="isProcessing(project)"
                 @click.stop="handleAction('start', project)"
@@ -153,15 +148,16 @@
                 <span v-if="isActionProcessing(project, 'start')" class="btn-spinner"></span>
                 <DynamicIcon v-else name="play" :size="14" />
               </button>
-              <button v-if="canLifecycle(project)" v-ripple class="table-btn warning" title="重启" :disabled="isProcessing(project)" @click.stop="handleAction('restart', project)">
+              <button v-if="canLifecycle(project)" v-ripple class="table-btn warning" data-resource-action="restart" title="重启" :disabled="isProcessing(project)" @click.stop="handleAction('restart', project)">
                 <span v-if="isActionProcessing(project, 'restart')" class="btn-spinner"></span>
-                <DynamicIcon v-else name="refresh" :size="14" />
+                <DynamicIcon v-else name="restart" :size="14" />
               </button>
               <button
                 v-if="!isRemoteEnvironment && project.type !== 'container'"
                 v-ripple
                 class="table-btn info"
                 title="编辑"
+                data-resource-action="edit"
                 :disabled="isProcessing(project)"
                 @click.stop="handleAction('edit', project)"
               >
@@ -173,25 +169,35 @@
                 v-ripple
                 class="table-btn info"
                 :title="project.type === 'container' ? '容器日志' : '项目日志'"
+                data-resource-action="logs"
                 :disabled="isProcessing(project)"
                 @click.stop="handleAction('logs', project)"
               >
-                <DynamicIcon name="file-text" :size="14" />
+                <DynamicIcon name="logs" :size="14" />
               </button>
               <button
-                v-if="!isRemoteEnvironment"
-                v-ripple
+                v-if="projectMigrationEnabled && project.type !== 'container'"
                 class="table-btn"
-                title="更多"
-                :class="{ 'is-active': openActionMenuName === composeProjectIdentity(project) }"
+                title="迁移到其他设备"
+                data-resource-action="migrate-project"
                 :disabled="isProcessing(project)"
-                @click.stop="toggleActionMenu(project, $event)"
+                @click.stop="handleAction('migrate-project', project)"
               >
-                <DynamicIcon name="more-vertical" :size="14" />
+                <DynamicIcon name="send" :size="14" />
               </button>
               </template>
               <span v-else class="self-tag">项目本身不允许操作</span>
-            </div>
+              <template v-if="!project.isSelf && !isRemoteEnvironment" #secondary>
+                <button v-if="project.type === 'container'" class="table-btn" title="迁移为 Compose" data-resource-action="edit" :disabled="isProcessing(project)" @click.stop="handleAction('migrate', project)"><DynamicIcon name="compose" :size="14" /></button>
+                <button v-if="project.type !== 'container'" class="table-btn" title="项目日志" data-resource-action="logs" :disabled="isProcessing(project)" @click.stop="handleAction('logs', project)"><DynamicIcon name="logs" :size="14" /></button>
+                <button v-if="composeProtectionEnabled && project.type !== 'container'" class="table-btn" title="应用保护" :disabled="isProcessing(project)" @click.stop="handleAction('protect', project)"><DynamicIcon name="shield" :size="14" /></button>
+                <button v-if="project.type !== 'container' && project.gitSource" class="table-btn" title="Git 同步" data-resource-action="git" :disabled="isProcessing(project)" @click.stop="handleAction('sync-git', project)"><DynamicIcon name="git-branch" :size="14" /></button>
+                <button v-if="project.type === 'container'" class="table-btn" title="终端" data-resource-action="terminal" :disabled="isProcessing(project)" @click.stop="handleAction('terminal', project)"><DynamicIcon name="terminal" :size="14" /></button>
+                <button class="table-btn" title="强制停止" data-resource-action="stop" :disabled="isProcessing(project)" @click.stop="handleAction('force-stop', project)"><DynamicIcon name="zap" :size="14" /></button>
+                <button v-if="project.type !== 'container'" class="table-btn" title="清除容器" data-resource-action="remove" :disabled="isProcessing(project)" @click.stop="handleAction('down', project)"><DynamicIcon name="eraser" :size="14" /></button>
+                <button class="table-btn" :title="project.type === 'container' ? '删除' : '销毁'" :data-resource-action="project.type === 'container' ? 'remove' : 'destroy-project'" :disabled="isProcessing(project)" @click.stop="handleAction(project.type === 'container' ? 'remove' : 'destroy', project)"><DynamicIcon :name="project.type === 'container' ? 'delete' : 'destroy-project'" :size="14" /></button>
+              </template>
+            </ResourceRowActions>
       </div>
     </template>
 
@@ -200,61 +206,23 @@
     </template>
   </ResourceTable>
 
-  <AnchoredMenu
-    v-if="!isRemoteEnvironment"
-    :open="Boolean(openActionMenuName)"
-    :anchor="actionMenuAnchor"
-    @update:open="handleActionMenuOpenChange"
-  >
-    <template v-if="activeActionProject">
-      <button v-if="activeActionProject.type !== 'container'" type="button" role="menuitem" @click="handleMenuAction('logs', activeActionProject)">
-        <DynamicIcon name="file-text" :size="14" />
-        项目日志
-      </button>
-      <button v-if="composeProtectionEnabled && activeActionProject.type !== 'container'" type="button" role="menuitem" @click="handleMenuAction('protect', activeActionProject)">
-        <DynamicIcon name="shield" :size="14" />
-        应用保护
-      </button>
-      <button v-if="activeActionProject.type !== 'container' && activeActionProject.gitSource" type="button" role="menuitem" @click="handleMenuAction('sync-git', activeActionProject)">
-        <DynamicIcon name="git-branch" :size="14" />
-        Git 同步
-      </button>
-      <button v-if="activeActionProject.type === 'container'" type="button" role="menuitem" @click="handleMenuAction('terminal', activeActionProject)">
-        <DynamicIcon name="terminal" :size="14" />
-        终端
-      </button>
-      <button type="button" role="menuitem" @click="handleMenuAction('force-stop', activeActionProject)">
-        <DynamicIcon name="zap" :size="14" />
-        强制停止
-      </button>
-      <button v-if="activeActionProject.type !== 'container'" type="button" role="menuitem" @click="handleMenuAction('down', activeActionProject)">
-        <DynamicIcon name="eraser" :size="14" />
-        清除容器
-      </button>
-      <button v-if="activeActionProject.type !== 'container'" type="button" role="menuitem" class="danger" @click="handleMenuAction('destroy', activeActionProject)">
-        <DynamicIcon name="delete" :size="14" />
-        销毁
-      </button>
-      <button v-else type="button" role="menuitem" class="danger" @click="handleMenuAction('remove', activeActionProject)">
-        <DynamicIcon name="delete" :size="14" />
-        删除
-      </button>
-    </template>
-  </AnchoredMenu>
+
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
+import InlineRemarkInput from '@/components/resource-workbench/InlineRemarkInput.vue'
+import { computed } from 'vue'
 import { composeProjectIdentity } from '../utils/projectIdentity.js'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
-import AnchoredMenu from '@/components/ui/AnchoredMenu.vue'
 import { formatBytesCompact } from '@/utils/format.js'
+import { formatCPUPercent } from '@/utils/cpuDisplay.js'
 import { composeProjectDisplayStatus, composeProjectStateLabel } from '@/utils/resourceStatus.js'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
 import { remoteCapabilityAllowed, useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
-import { composeProtectionEnabled } from '@edition/compose-features'
+import { composeProtectionEnabled, projectMigrationEnabled } from '@edition/compose-features'
 
 
 // 同名项目判定：列表内存在多个同名且路径不同的 Compose 项目。
@@ -272,6 +240,7 @@ function shortPathLabel(path) {
 }
 
 const props = defineProps({
+  saveRemark: { type: Function, default: () => false },
   projects: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   selectedName: { type: String, default: '' },
@@ -300,12 +269,12 @@ function canLogs(project) {
 }
 
 function rowHasActions(project) {
-  return !project?.isSelf && (canLifecycle(project) || canLogs(project) || !isRemoteEnvironment.value)
+  return !project?.isSelf && (canLifecycle(project) || canLogs(project) || projectMigrationEnabled || !isRemoteEnvironment.value)
 }
 
 // 批量选择：以项目身份（名称+路径）为勾选键；项目本身（isSelf）不参与批量操作。
 const checkableIds = computed(() =>
-  props.projects.filter(project => !project?.isSelf && !project?.identityError).map(project => composeProjectIdentity(project))
+  props.projects.filter(project => !project?.isSelf && !project?.identityError && canLifecycle(project)).map(project => composeProjectIdentity(project))
 )
 const allCheckableChecked = computed(() =>
   checkableIds.value.length > 0 && checkableIds.value.every(id => props.checkedIds.includes(id))
@@ -331,17 +300,14 @@ function isActionProcessing(project, action) {
 }
 
 const emit = defineEmits(['select', 'action', 'sort', 'toggle-check', 'toggle-check-all'])
-const openActionMenuName = ref('')
-const activeActionProject = ref(null)
-const actionMenuAnchor = ref(null)
 const columns = [
   { key: 'check', label: '', cellClass: 'cell-check', width: 40, minWidth: 36 },
-  { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 180, minWidth: 160, flex: true },
+  { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 170, minWidth: 140 },
   { key: 'remark', label: '备注', sortable: true, width: 126, minWidth: 96 },
   { key: 'updateCount', label: '更新', sortable: true, width: 112, minWidth: 104 },
   { key: 'containerCount', label: '容器数量', sortable: true, width: 86, minWidth: 78 },
   { key: 'resources', label: '资源', width: 150, minWidth: 130 },
-  { key: 'path', label: '项目路径', sortable: true, width: 140, minWidth: 110 },
+  { key: 'path', label: '项目路径', sortable: true, width: 140, minWidth: 110, flex: true },
   { key: 'status', label: '运行状态', sortable: true, width: 96, minWidth: 88 },
   { key: 'actions', label: '操作', cellClass: 'cell-actions', width: 170, minWidth: 148 }
 ]
@@ -399,39 +365,13 @@ function handleSort(prop) {
 }
 
 function handleSelect(project) {
-  closeActionMenu()
   emit('select', project)
 }
 
 function handleAction(action, project) {
-  closeActionMenu()
   emit('action', { action, project })
 }
 
-function closeActionMenu() {
-  openActionMenuName.value = ''
-  activeActionProject.value = null
-  actionMenuAnchor.value = null
-}
-
-function handleActionMenuOpenChange(open) {
-  if (!open) closeActionMenu()
-}
-
-function toggleActionMenu(project, event) {
-  const identity = composeProjectIdentity(project)
-  if (openActionMenuName.value === identity) {
-    closeActionMenu()
-    return
-  }
-  openActionMenuName.value = identity
-  activeActionProject.value = project || null
-  actionMenuAnchor.value = event?.currentTarget || null
-}
-
-function handleMenuAction(action, project) {
-  handleAction(action, project)
-}
 </script>
 
 <style scoped>
@@ -507,7 +447,7 @@ function handleMenuAction(action, project) {
 }
 
 .remark-button:hover {
-  color: var(--color-primary-600);
+  color: var(--text-primary);
 }
 
 .remark-button:hover :deep(svg),
@@ -598,7 +538,7 @@ function handleMenuAction(action, project) {
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .resource-row > [role="cell"] {
@@ -632,23 +572,16 @@ function handleMenuAction(action, project) {
 }
 
 .resource-row:active {
-  transform: scale(0.992);
+  background: var(--bg-tertiary);
 }
 
-.resource-row:hover,
+.resource-row:hover {
+  background: var(--bg-hover);
+}
+
 .resource-row.is-selected {
-  background: var(--color-primary-50);
-}
-
-.resource-row.is-selected {
-  box-shadow: inset 4px 0 0 var(--color-primary-500);
-  animation: project-row-select var(--motion-duration-fast) var(--motion-ease-out);
-}
-
-@keyframes project-row-select {
-  0% { transform: scale(1); }
-  44% { transform: scale(0.988); }
-  100% { transform: scale(1); }
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
 .cell-name {
@@ -671,25 +604,25 @@ function handleMenuAction(action, project) {
 }
 
 .project-icon-small {
-  color: var(--color-primary-500);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .self-tag {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   padding: 2px 6px;
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
   border-radius: 4px;
   font-weight: 500;
 }
 
 .git-tag {
   padding: 2px 6px;
-  color: var(--color-accent-700);
-  background: var(--color-accent-100);
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
   border-radius: 4px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
 }
 
@@ -712,7 +645,7 @@ function handleMenuAction(action, project) {
   padding-right: 8px;
   box-sizing: border-box;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   color: var(--text-secondary);
 }
 
@@ -731,21 +664,16 @@ function handleMenuAction(action, project) {
   min-height: 20px;
   padding: 2px 5px;
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--bg-tertiary) 72%, transparent);
-  border-left: 2px solid var(--color-info-500);
+  background: transparent;
   border-radius: 3px;
   white-space: nowrap;
   min-width: 0;
   overflow: hidden;
 }
 
-.resource-usage-cell .resource-metric:nth-child(2) { border-left-color: var(--color-primary-500); }
-.resource-usage-cell .resource-metric:nth-child(3) { border-left-color: var(--color-success-500); }
-.resource-usage-cell .resource-metric:nth-child(4) { border-left-color: var(--color-warning-500); }
-
 .resource-metric-label {
   color: var(--text-tertiary);
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -755,6 +683,7 @@ function handleMenuAction(action, project) {
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 
 .update-btn {
@@ -763,8 +692,8 @@ function handleMenuAction(action, project) {
   flex-wrap: nowrap;
   gap: 4px;
   padding: 4px 10px;
-  background: var(--color-accent-100);
-  color: var(--color-accent-600);
+  background: transparent;
+  color: var(--status-warning-fg);
   border: none;
   border-radius: 6px;
   font-size: 0.75rem;
@@ -774,8 +703,8 @@ function handleMenuAction(action, project) {
 }
 
 .update-btn:hover {
-  background: var(--color-accent-200);
-  color: var(--color-accent-700);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
 }
 
 .update-btn svg {
@@ -800,7 +729,7 @@ function handleMenuAction(action, project) {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   width: 100%;
   min-height: 32px;
   flex-wrap: nowrap;
@@ -825,132 +754,29 @@ function handleMenuAction(action, project) {
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.table-btn.success {
-  background: var(--color-success-100);
-  color: var(--color-success-600);
-}
-
-.table-btn.success svg {
-  stroke: var(--color-success-600);
-}
-
-.table-btn.success:hover {
-  background: var(--color-success-200);
-  color: var(--color-success-700);
-}
-
-.table-btn.success:hover svg {
-  stroke: var(--color-success-700);
-}
-
-.table-btn.stop {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-
-.table-btn.stop svg {
-  stroke: var(--color-danger-600);
-}
-
-.table-btn.stop:hover {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.table-btn.stop:hover svg {
-  stroke: var(--color-danger-700);
-}
-
-.table-btn.warning {
-  background: var(--color-warning-100);
-  color: var(--color-warning-600);
-}
-
-.table-btn.warning svg {
-  stroke: var(--color-warning-600);
-}
-
-.table-btn.warning:hover {
-  background: var(--color-warning-200);
-  color: var(--color-warning-700);
-}
-
-.table-btn.warning:hover svg {
-  stroke: var(--color-warning-700);
-}
-
-.table-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-.table-btn.info svg {
-  stroke: var(--color-primary-600);
-}
-
-.table-btn.info:hover {
-  background: var(--color-primary-200);
-  color: var(--color-primary-700);
-}
-
-.table-btn.info:hover svg {
-  stroke: var(--color-primary-700);
-}
-
-.table-btn.git-sync {
-  color: var(--color-accent-600);
-  background: var(--color-accent-100);
-}
-
-.table-btn.git-sync:hover {
-  color: var(--color-accent-700);
-  background: var(--color-accent-200);
-}
-
-.table-btn.terminal {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
-.table-btn.terminal:hover {
-  background: var(--bg-secondary);
+.table-btn:hover {
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.table-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+.table-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
-.table-btn.danger svg {
-  stroke: var(--color-danger-600);
+.table-btn.stop,
+.table-btn.warning { color: var(--status-warning-fg); background: transparent; }
+.table-btn.stop:hover,
+.table-btn.warning:hover { color: var(--status-warning-fg); background: var(--status-warning-bg); }
+
+.table-btn.danger {
+  background: transparent;
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger:hover {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.table-btn.danger:hover svg {
-  stroke: var(--color-danger-700);
-}
-
-.table-btn.clear {
-  background: var(--color-warning-100);
-  color: var(--color-warning-600);
-}
-
-.table-btn.clear svg {
-  stroke: var(--color-warning-600);
-}
-
-.table-btn.clear:hover {
-  background: var(--color-warning-200);
-  color: var(--color-warning-700);
-}
-
-.table-btn.clear:hover svg {
-  stroke: var(--color-warning-700);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .table-btn svg {

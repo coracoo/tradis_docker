@@ -2,8 +2,10 @@
 import { get, post, del, buildApiUrl } from '../utils/request.js'
 import { resolveEnvironmentId } from '@edition/current-environment'
 import { applyEnvironmentHeaders } from '@edition/request-environment'
+import { createTaskQueue } from '@/utils/batchFeedback.js'
 
-let removalQueue = Promise.resolve()
+const scheduleRemoval = createTaskQueue(3)
+const imageRemovalQueues = new Map()
 const pendingRemovals = new Map()
 
 /**
@@ -19,13 +21,20 @@ export const listImages = (options = {}) => {
  * 删除镜像
  * @param {string} id - 镜像 ID
  * @param {string} [repoTag] - 镜像标签（可选）
- * @param {Object} [options] - { force, environmentId }
+ * @param {Object} [options] - { force, environmentId, signal }
  * @returns {Promise}
  */
 export const removeImage = (id, repoTag = '', options = {}) => {
   const environmentId = resolveEnvironmentId(options.environmentId)
+  const signal = options.signal
+  const assertActive = () => {
+    if (signal?.aborted) throw signal.reason || new DOMException('操作已取消', 'AbortError')
+  }
+  if (signal?.aborted) return Promise.reject(signal.reason || new DOMException('操作已取消', 'AbortError'))
   const key = JSON.stringify([environmentId, id, repoTag, Boolean(options.force)])
-  if (pendingRemovals.has(key)) return pendingRemovals.get(key)
+  // Separate cancellation scopes: a departed view must not cancel a new caller's request.
+  const pendingScopes = pendingRemovals.get(key) || new Map()
+  if (pendingScopes.has(signal)) return pendingScopes.get(signal)
   const encodedId = encodeURIComponent(id)
   const params = new URLSearchParams()
   if (repoTag) params.set('repoTag', repoTag)
@@ -34,10 +43,25 @@ export const removeImage = (id, repoTag = '', options = {}) => {
   const path = `/images/${encodedId}${query}`
   const headers = applyEnvironmentHeaders(path, 'DELETE', {}, environmentId)
   // Capture the target before waiting: switching devices must not redirect a queued deletion.
-  const removal = removalQueue.then(() => del(path, { headers }))
-    .finally(() => pendingRemovals.delete(key))
-  pendingRemovals.set(key, removal)
-  removalQueue = removal.catch(() => {})
+  // Different images share three slots; tags of the same image stay ordered.
+  const imageKey = JSON.stringify([environmentId, id])
+  const previous = imageRemovalQueues.get(imageKey) || Promise.resolve()
+  const removal = previous.then(() => {
+    assertActive()
+    return scheduleRemoval(() => {
+      assertActive()
+      return del(path, { headers, ...(signal && { signal }) })
+    })
+  })
+    .finally(() => {
+      pendingScopes.delete(signal)
+      if (!pendingScopes.size) pendingRemovals.delete(key)
+      if (imageRemovalQueues.get(imageKey) === settled) imageRemovalQueues.delete(imageKey)
+    })
+  const settled = removal.catch(() => {})
+  pendingScopes.set(signal, removal)
+  pendingRemovals.set(key, pendingScopes)
+  imageRemovalQueues.set(imageKey, settled)
   return removal
 }
 
@@ -46,8 +70,8 @@ export const removeImage = (id, repoTag = '', options = {}) => {
  * @param {string} id - 镜像 ID
  * @returns {Promise}
  */
-export const getImageDetail = (id) => {
-  return get(`/images/inspect/${encodeURIComponent(id)}`)
+export const getImageDetail = (id, options = {}) => {
+  return get(`/images/inspect/${encodeURIComponent(id)}`, {}, options)
 }
 
 /**
@@ -55,8 +79,8 @@ export const getImageDetail = (id) => {
  * @param {string} id - 镜像 ID
  * @returns {Promise}
  */
-export const getImageHistory = (id) => {
-  return get(`/images/history/${encodeURIComponent(id)}`)
+export const getImageHistory = (id, options = {}) => {
+  return get(`/images/history/${encodeURIComponent(id)}`, {}, options)
 }
 
 /**
@@ -73,8 +97,8 @@ export const pullImage = (data) => {
  * @param {Object} data - { name, registry, cleanupOldImage }
  * @returns {Promise<{taskId: string}>}
  */
-export const startPullTask = (data) => {
-  return post('/images/pull/tasks', data)
+export const startPullTask = (data, options = {}) => {
+  return post('/images/pull/tasks', data, options)
 }
 
 /**
@@ -100,8 +124,8 @@ export const getPullTask = (taskId) => {
  * @param {string} taskId
  * @returns {string}
  */
-export const getPullTaskEventsUrl = (taskId) => {
-  return buildApiUrl(`/images/pull/tasks/${encodeURIComponent(taskId)}/events`)
+export const getPullTaskEventsUrl = (taskId, environmentId = 'local') => {
+  return buildApiUrl(`/images/pull/tasks/${encodeURIComponent(taskId)}/events?environmentId=${encodeURIComponent(environmentId)}`)
 }
 
 /**
@@ -122,8 +146,8 @@ export const getPullProgressUrl = (name, registry) => {
  * @param {Object} data - { id, repo, tag }
  * @returns {Promise}
  */
-export const tagImage = (data) => {
-  return post('/images/tag', data)
+export const tagImage = (data, options = {}) => {
+  return post('/images/tag', data, options)
 }
 
 /**
@@ -161,16 +185,16 @@ export const pruneImages = () => {
  * @param {Object} params - 查询参数
  * @returns {Promise}
  */
-export const checkImageUpdates = (params = {}) => {
-  return get('/images/updates', params)
+export const checkImageUpdates = (params = {}, options = {}) => {
+  return get('/images/updates', params, options)
 }
 
 /**
  * 获取镜像更新状态
  * @returns {Promise}
  */
-export const getUpdateStatus = () => {
-  return get('/images/updates/status')
+export const getUpdateStatus = (options = {}) => {
+  return get('/images/updates/status', {}, options)
 }
 
 /**
@@ -194,8 +218,8 @@ export const applyUpdates = () => {
  * 获取 Docker 代理配置
  * @returns {Promise}
  */
-export const getProxy = () => {
-  return get('/images/proxy')
+export const getProxy = (options = {}) => {
+  return get('/images/proxy', {}, options)
 }
 
 /**
@@ -228,8 +252,8 @@ export const getProxyHistory = () => {
  * @param {Object} data
  * @returns {Promise}
  */
-export const updateProxy = (data) => {
-  return post('/images/proxy', data)
+export const updateProxy = (data, options = {}) => {
+  return post('/images/proxy', data, options)
 }
 
 export const getBuildCache = (params = {}) => {

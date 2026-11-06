@@ -10,9 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,20 +20,22 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/gin-gonic/gin"
-	"github.com/shirou/gopsutil/v3/cpu"
-	"github.com/shirou/gopsutil/v3/disk"
-	"github.com/shirou/gopsutil/v3/mem"
 )
 
 var systemStatsCache = struct {
 	sync.Mutex
-	data      gin.H
-	updatedAt time.Time
+	data        gin.H
+	updatedAt   time.Time // last complete successful sample
+	publishedAt time.Time // latest published sample, possibly partial
+	lastError   error
 }{
 	data: gin.H{},
 }
 
 var systemStatsRefreshMu sync.Mutex
+
+// Injectable at the collection boundary, without changing the HTTP contract.
+var readSystemContainerStats = getContainersStats
 
 var hostCPUSnapshotState = struct {
 	sync.RWMutex
@@ -93,7 +93,10 @@ func RegisterSystemRoutes(r *gin.RouterGroup) {
 	group := r.Group("/system")
 	{
 		group.GET("/info", getSystemInfo)
+		group.GET("/nas-facts", getNASFacts)
+		group.POST("/compatibility/min-api-version", applyMinAPIVersionFix)
 		group.GET("/stats", getSystemStats)
+		group.GET("/metrics/history", getSystemMetricHistory)
 		group.GET("/disk-usage", getDiskUsage)
 		group.GET("/events", getSystemEvents)
 		group.GET("/diagnostics/export", exportDiagnostics)
@@ -300,14 +303,9 @@ func getSystemInfo(c *gin.Context) {
 	minAPIVersionFixNeeded := shouldApplyMinAPIVersionFix(engineVersion, versionInfo.APIVersion)
 	minAPIVersionFixApplied := false
 	minAPIVersionFixError := ""
-	if minAPIVersionFixNeeded && daemonMinAPIVersion == "" {
-		if err := docker.UpdateDaemonConfig(&docker.DaemonConfig{MinAPIVersion: minAPIVersionFixTarget}); err != nil {
-			minAPIVersionFixError = err.Error()
-		} else {
-			minAPIVersionFixApplied = true
-			daemonMinAPIVersion = minAPIVersionFixTarget
-		}
-	}
+	// Information reads are strictly read-only, including compatibility checks.
+	// Keep the legacy response fields, but applying the suggestion is an explicit
+	// authenticated POST, never a side effect of opening or refreshing a page.
 
 	// 获取数据卷列表以统计数量
 	volumeList, err := cli.VolumeList(ctx, volume.ListOptions{})
@@ -321,22 +319,6 @@ func getSystemInfo(c *gin.Context) {
 	networkCount := 0
 	if err == nil {
 		networkCount = len(networkList)
-	}
-
-	// 获取系统内存信息
-	memInfo, err := mem.VirtualMemory()
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "获取内存信息失败", err)
-		return
-	}
-
-	cpuSnapshot := currentHostCPUSnapshot()
-
-	// 获取磁盘信息
-	diskInfo, err := disk.Usage("/")
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "获取磁盘信息失败", err)
-		return
 	}
 
 	// 计算Docker运行时间
@@ -358,10 +340,7 @@ func getSystemInfo(c *gin.Context) {
 		"MinAPIVersionFixTarget":  minAPIVersionFixTarget,
 		"DaemonConfigReadable":    daemonErr == nil,
 		"NCPU":                    info.NCPU,
-		"MemTotal":                memInfo.Total,
-		"MemUsage":                memInfo.Used,
-		"DiskTotal":               diskInfo.Total,
-		"DiskUsage":               diskInfo.Used,
+		"MemTotal":                info.MemTotal,
 		"SystemTime":              info.SystemTime,
 		"SystemUptime":            uptime,
 		"OS":                      runtime.GOOS,
@@ -377,7 +356,7 @@ func getSystemInfo(c *gin.Context) {
 		"HostProjectRoot":         effectiveHostProjectRoot(),
 		"ConfiguredProjectRoot":   settings.GetHostProjectRoot(),
 	}
-	for key, value := range cpuInfoResponseFields(cpuSnapshot) {
+	for key, value := range systemMetricInfoFields(database.LocalEnvironmentID, info.ID, time.Now().UTC()) {
 		response[key] = value
 	}
 
@@ -386,77 +365,41 @@ func getSystemInfo(c *gin.Context) {
 
 // 获取系统实时监控数据
 func getSystemStats(c *gin.Context) {
+	if c.Request.Context().Err() != nil {
+		return
+	}
 	systemStatsCache.Lock()
-	if systemStatsCache.data != nil && !systemStatsCache.updatedAt.IsZero() && time.Since(systemStatsCache.updatedAt) < 5*time.Second {
-		cached := gin.H{}
-		for key, value := range systemStatsCache.data {
-			cached[key] = value
-		}
-		cached["cached"] = true
-		cached["cache_age_ms"] = time.Since(systemStatsCache.updatedAt).Milliseconds()
-		systemStatsCache.Unlock()
-		c.JSON(http.StatusOK, cached)
-		return
+	sampledAt := systemStatsCache.publishedAt
+	if sampledAt.IsZero() {
+		sampledAt = systemStatsCache.updatedAt
 	}
-	systemStatsCache.Unlock()
-
-	systemStatsRefreshMu.Lock()
-	defer systemStatsRefreshMu.Unlock()
-
-	systemStatsCache.Lock()
-	if systemStatsCache.data != nil && !systemStatsCache.updatedAt.IsZero() && time.Since(systemStatsCache.updatedAt) < 5*time.Second {
-		cached := gin.H{}
-		for key, value := range systemStatsCache.data {
-			cached[key] = value
-		}
-		cached["cached"] = true
-		cached["cache_age_ms"] = time.Since(systemStatsCache.updatedAt).Milliseconds()
-		systemStatsCache.Unlock()
-		c.JSON(http.StatusOK, cached)
-		return
-	}
-	systemStatsCache.Unlock()
-
-	cpuSnapshot := currentHostCPUSnapshot()
-
-	// 获取内存使用率
-	memInfo, err := mem.VirtualMemory()
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "获取内存信息失败", err)
-		return
-	}
-
-	// 获取磁盘使用率
-	diskInfo, err := disk.Usage("/")
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "获取磁盘信息失败", err)
-		return
-	}
-
-	// 获取Docker容器资源使用情况
-	containerStats, err := getContainersStats(c.Request.Context())
-	if err != nil {
-		log.Printf("[ERROR] 获取容器统计信息失败: %v\n", err)
-		// 继续执行，不返回错误
-	}
-
-	// 构建响应
-	response := gin.H{
-		"memory_percent":  memInfo.UsedPercent,
-		"disk_percent":    diskInfo.UsedPercent,
-		"container_stats": containerStats,
-		"timestamp":       time.Now().Unix(),
-		"cached":          false,
-	}
-	for key, value := range cpuStatsResponseFields(cpuSnapshot) {
+	age := time.Since(sampledAt)
+	response := gin.H{}
+	for key, value := range systemStatsCache.data {
 		response[key] = value
 	}
-
-	systemStatsCache.Lock()
-	systemStatsCache.data = response
-	systemStatsCache.updatedAt = time.Now()
+	failed := systemStatsCache.lastError != nil
 	systemStatsCache.Unlock()
-
+	if sampledAt.IsZero() || age >= time.Minute || len(response) == 0 {
+		c.Header("Retry-After", "2")
+		respondErrorWithCode(c, http.StatusServiceUnavailable, "DOCKER_STATS_UNAVAILABLE", "统计正在准备或暂不可用，请稍后刷新", nil)
+		return
+	}
+	stale := failed || age >= 5*time.Second || response["stale"] == true
+	response["cached"] = true
+	response["cache_age_ms"] = max(int64(0), age.Milliseconds())
+	response["stale"] = stale
+	if failed {
+		response["partial"] = true
+	}
+	if stale {
+		response["error_code"] = "DOCKER_STATS_UNAVAILABLE"
+		response["message"] = "显示最近有效样本；部分数据可能已过期"
+		c.Header("X-Tradis-Read-Cache", "stale")
+	} else {
+		c.Header("X-Tradis-Read-Cache", "hit")
+	}
+	c.Header("X-Tradis-Cache-Age-Ms", strconv.FormatInt(max(int64(0), age.Milliseconds()), 10))
 	c.JSON(http.StatusOK, response)
 }
 
@@ -468,17 +411,21 @@ func getDiskUsage(c *gin.Context) {
 
 	var totalImagesSize int64
 	for _, img := range usage.Images {
-		totalImagesSize += img.Size
+		if img.Size >= 0 {
+			totalImagesSize += img.Size
+		}
 	}
 
 	var totalContainersSize int64
 	for _, ctr := range usage.Containers {
-		totalContainersSize += ctr.SizeRw
+		if ctr.SizeRw >= 0 {
+			totalContainersSize += ctr.SizeRw
+		}
 	}
 
 	var totalVolumesSize int64
 	for _, vol := range usage.Volumes {
-		if vol.UsageData != nil {
+		if vol.UsageData != nil && vol.UsageData.Size >= 0 {
 			totalVolumesSize += vol.UsageData.Size
 		}
 	}
@@ -486,36 +433,46 @@ func getDiskUsage(c *gin.Context) {
 	var totalBuildCacheSize int64
 	activeBuildCache := 0
 	for _, bc := range usage.BuildCache {
-		totalBuildCacheSize += bc.Size
+		if bc.Size >= 0 {
+			totalBuildCacheSize += bc.Size
+		}
 		if bc.InUse {
 			activeBuildCache++
 		}
 	}
 
-	reclaimableSize := totalImagesSize + totalContainersSize + totalVolumesSize + totalBuildCacheSize - usage.LayersSize
-	if reclaimableSize < 0 {
-		reclaimableSize = 0
+	reclaimableSize, reclaimableByType, reclaimableIncomplete := reclaimableDisplayBytes(usage)
+	readStatus := inventoryHTTPStatus(c)
+	totals := map[string]any{"images": totalImagesSize, "containers": totalContainersSize, "volumes": totalVolumesSize, "build_cache": totalBuildCacheSize}
+	for key := range totals {
+		if !readStatus.Available[key] || readStatus.UnknownSizes[key] > 0 {
+			totals[key] = nil
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"layers_size":            usage.LayersSize,
+		"layers_size":            nil,
+		"read_status":            readStatus,
 		"images":                 usage.Images,
 		"containers":             usage.Containers,
 		"volumes":                usage.Volumes,
 		"build_cache":            usage.BuildCache,
-		"total_images_size":      totalImagesSize,
-		"total_containers_size":  totalContainersSize,
-		"total_volumes_size":     totalVolumesSize,
-		"total_build_cache_size": totalBuildCacheSize,
+		"total_images_size":      totals["images"],
+		"total_containers_size":  totals["containers"],
+		"total_volumes_size":     totals["volumes"],
+		"total_build_cache_size": totals["build_cache"],
 		"build_cache_count":      len(usage.BuildCache),
 		"active_build_cache":     activeBuildCache,
 		"reclaimable_size":       reclaimableSize,
+		"reclaimable_estimate":   true,
+		"reclaimable_by_type":    reclaimableByType,
+		"reclaimable_incomplete": reclaimableIncomplete,
 	})
 }
 
 // 获取所有容器的资源使用情况
 func getContainersStats(ctx context.Context) ([]gin.H, error) {
-	cli, err := docker.NewDockerClient()
+	cli, err := docker.NewDockerClientWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -529,29 +486,28 @@ func getContainersStats(ctx context.Context) ([]gin.H, error) {
 		return nil, err
 	}
 
-	var stats []gin.H
-	for _, container := range containers {
-		// 获取容器统计信息
-		containerStats, err := cli.ContainerStats(ctx, container.ID, false)
+	return collectContainerStatsBounded(ctx, containers, func(sampleCtx context.Context, container types.Container) (gin.H, error) {
+		containerStats, err := cli.ContainerStats(sampleCtx, container.ID, false)
 		if err != nil {
-			continue
+			return nil, err
 		}
-
-		// 解析统计信息
+		if containerStats.Body == nil {
+			return nil, errors.New("empty statistics body")
+		}
+		defer containerStats.Body.Close()
 		var statsJSON types.StatsJSON
 		if err := json.NewDecoder(containerStats.Body).Decode(&statsJSON); err != nil {
-			_ = containerStats.Body.Close()
-			continue
+			return nil, err
 		}
-		_ = containerStats.Body.Close()
-
 		// 计算CPU使用率
-		cpuDelta := float64(statsJSON.CPUStats.CPUUsage.TotalUsage - statsJSON.PreCPUStats.CPUUsage.TotalUsage)
-		systemDelta := float64(statsJSON.CPUStats.SystemUsage - statsJSON.PreCPUStats.SystemUsage)
-		cpuPercent := 0.0
-		if systemDelta > 0 && cpuDelta > 0 {
-			cpuPercent = (cpuDelta / systemDelta) * float64(len(statsJSON.CPUStats.CPUUsage.PercpuUsage)) * 100.0
-		}
+		cpuPercent, cpuReady := containerCPUReading(
+			statsJSON.CPUStats.CPUUsage.TotalUsage,
+			statsJSON.PreCPUStats.CPUUsage.TotalUsage,
+			statsJSON.CPUStats.SystemUsage,
+			statsJSON.PreCPUStats.SystemUsage,
+			statsJSON.CPUStats.OnlineCPUs,
+			len(statsJSON.CPUStats.CPUUsage.PercpuUsage),
+		)
 
 		// 计算内存使用率
 		memoryUsage := float64(statsJSON.MemoryStats.Usage)
@@ -580,7 +536,7 @@ func getContainersStats(ctx context.Context) ([]gin.H, error) {
 		}
 
 		// 添加到结果
-		name := container.ID[:12]
+		name := shortContainerID(container.ID)
 		if len(container.Names) > 0 {
 			name = strings.TrimPrefix(container.Names[0], "/")
 		}
@@ -589,93 +545,36 @@ func getContainersStats(ctx context.Context) ([]gin.H, error) {
 		if labels != nil {
 			projectName = strings.TrimSpace(labels["com.docker.compose.project"])
 		}
-		stats = append(stats, gin.H{
-			"id":             container.ID[:12],
-			"container_id":   container.ID,
-			"name":           name,
-			"project":        projectName,
-			"cpu_percent":    cpuPercent,
-			"memory_percent": memoryPercent,
-			"memory_usage":   memoryUsage,
-			"memory_limit":   memoryLimit,
-			"network_rx":     networkRxBytes,
-			"network_tx":     networkTxBytes,
-			"block_read":     blockReadBytes,
-			"block_write":    blockWriteBytes,
-		})
-	}
-
-	return stats, nil
-}
-
-// 获取Docker版本信息
-func getDockerVersion() (string, error) {
-	cmd := exec.Command("docker", "version", "--format", "{{.Server.Version}}")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
-// 获取主机名
-func getHostname() (string, error) {
-	cmd := exec.Command("hostname")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
-// 获取系统负载
-func getSystemLoad() (float64, float64, float64, error) {
-	if runtime.GOOS == "windows" {
-		// Windows不支持获取负载平均值，返回CPU使用率
-		cpuPercent, err := cpu.Percent(0, false)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-		return cpuPercent[0] / 100, 0, 0, nil
-	}
-
-	// Linux/Unix系统获取负载平均值
-	cmd := exec.Command("cat", "/proc/loadavg")
-	output, err := cmd.Output()
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	parts := strings.Fields(string(output))
-	if len(parts) < 3 {
-		return 0, 0, 0, fmt.Errorf("无法解析负载平均值")
-	}
-
-	load1, err := strconv.ParseFloat(parts[0], 64)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	load5, err := strconv.ParseFloat(parts[1], 64)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	load15, err := strconv.ParseFloat(parts[2], 64)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-
-	return load1, load5, load15, nil
+		return gin.H{
+			"id":               shortContainerID(container.ID),
+			"container_id":     container.ID,
+			"name":             name,
+			"project":          projectName,
+			"cpu_percent":      cpuPercent,
+			"cpu_sample_ready": cpuReady,
+			"memory_percent":   memoryPercent,
+			"memory_usage":     memoryUsage,
+			"memory_limit":     memoryLimit,
+			"network_rx":       networkRxBytes,
+			"network_tx":       networkTxBytes,
+			"block_read":       blockReadBytes,
+			"block_write":      blockWriteBytes,
+			"sampled_at":       time.Now().UnixMilli(),
+			"stale":            false,
+			"sample_valid":     true,
+		}, nil
+	})
 }
 
 // getSystemEvents 获取系统事件（改为从本地日志文件读取）
 func getSystemEvents(c *gin.Context) {
 	logs, err := system.GetRecentLogs(100)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "读取系统日志失败", err)
+	if err != nil && len(logs) == 0 {
+		respondErrorWithCode(c, http.StatusServiceUnavailable, "EVENT_LOG_READ_FAILED", "读取系统日志失败", nil)
 		return
 	}
+	// Preserve the array contract while making incomplete tail reads explicit.
+	c.Header("X-Tradis-Read-Partial", strconv.FormatBool(err != nil))
 
 	// 转换格式以匹配前端期望
 	// 注：应用商店 CDN 状态不再作为系统事件注入（用户已在设置页配置，事件列表里重复提示是噪音）。

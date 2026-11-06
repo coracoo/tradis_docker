@@ -42,16 +42,16 @@ export const updateNetwork = (id, data) => {
  * @param {string} id - 网络 ID
  * @returns {Promise}
  */
-export const removeNetwork = (id) => {
-  return del(`/networks/${encodeURIComponent(id)}`)
+export const removeNetwork = (id, options = {}) => {
+  return del(`/networks/${encodeURIComponent(id)}`, options)
 }
 
 /**
  * 清理未使用的网络
  * @returns {Promise}
  */
-export const pruneNetworks = () => {
-  return post('/networks/prune')
+export const pruneNetworks = (options = {}) => {
+  return post('/networks/prune', {}, options)
 }
 
 // 默认导出

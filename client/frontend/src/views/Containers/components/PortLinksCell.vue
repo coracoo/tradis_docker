@@ -53,7 +53,7 @@ const links = computed(() => buildPortLinks(props.ports))
 }
 
 .port-jump-link {
-  color: var(--primary-color, #3b82f6);
+  color: var(--text-secondary);
   text-decoration: none;
 }
 
@@ -62,7 +62,7 @@ const links = computed(() => buildPortLinks(props.ports))
 }
 
 .port-summary {
-  color: var(--primary-color, #3b82f6);
+  color: var(--text-secondary);
 }
 
 .ports-popover {
@@ -73,16 +73,13 @@ const links = computed(() => buildPortLinks(props.ports))
   min-width: 220px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg-elevated, #1e293b);
-  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.3));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-lg);
   opacity: 0;
   pointer-events: none;
-  transform: scale(var(--motion-tooltip-scale));
-  transform-origin: 0 0;
   transition:
     opacity var(--motion-tooltip-out) var(--motion-ease-out),
-    transform var(--motion-tooltip-out) var(--motion-ease-out),
     visibility 0s linear var(--motion-tooltip-out);
   visibility: hidden;
   white-space: nowrap;
@@ -92,16 +89,14 @@ const links = computed(() => buildPortLinks(props.ports))
 .ports-cell-linkable:focus-within .ports-popover {
   opacity: 1;
   pointer-events: auto;
-  transform: scale(1);
   transition:
     opacity var(--motion-tooltip-in) var(--motion-ease-out) var(--motion-tooltip-delay),
-    transform var(--motion-tooltip-in) var(--motion-ease-out) var(--motion-tooltip-delay),
     visibility 0s linear var(--motion-tooltip-delay);
   visibility: visible;
 }
 
 .ports-popover-title {
-  font-size: 11px;
+  font-size: var(--text-meta-size);
   opacity: 0.6;
   margin-bottom: 4px;
 }

@@ -37,6 +37,7 @@ type columnSpec struct {
 
 // InitDB 初始化数据库连接
 func InitDB(dbPath string) error {
+	_ = Close()
 	// 确保数据目录存在
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -49,20 +50,60 @@ func InitDB(dbPath string) error {
 	//   _busy_timeout: 写事务遇锁时等待（毫秒），而非立即返回 "database is locked"。
 	//                  WAL 模式下并发写的标准配套，避免短暂锁竞争导致操作失败。
 	//   _txlock: 写事务使用 IMMEDIATE 锁，减少升级死锁概率。
-	dsn := dbPath + "?_busy_timeout=5000&_txlock=immediate"
-	var err error
-	db, err = sql.Open("sqlite3", dsn)
+	lock, err := acquireDatabaseLock(dbPath)
 	if err != nil {
 		return err
 	}
+	processDatabaseLock = lock
+	if _, err := os.Lstat(dbPath + ".restore-in-progress.json"); err == nil {
+		_ = Close()
+		return fmt.Errorf("interrupted database restore; stop writers and run database restore-recover --offline")
+	} else if !os.IsNotExist(err) {
+		_ = Close()
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "self-update.restore-in-progress.json")); err == nil {
+		_ = Close()
+		return fmt.Errorf("interrupted self-update data restore; keep the panel stopped and restore the complete pre-update data backup before removing self-update.restore-in-progress.json")
+	} else if !os.IsNotExist(err) {
+		_ = Close()
+		return err
+	}
+	existed := false
+	if info, err := os.Stat(dbPath); err == nil {
+		existed = info.Size() > 0
+	} else if !os.IsNotExist(err) {
+		_ = Close()
+		return err
+	}
+	if existed {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		err := validateExistingDatabase(ctx, dbPath)
+		cancel()
+		if err != nil {
+			_ = Close()
+			return err
+		}
+	}
+	dsn := databaseDSN(dbPath, "rwc")
+	db, err = sql.Open("sqlite3", dsn)
+	if err != nil {
+		_ = Close()
+		return err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = Close()
+		}
+	}()
 
 	// 配置连接池
 	configurePool()
 
 	// 启用WAL模式提升并发性能
 	if err := enableWAL(); err != nil {
-		log.Printf("[警告] 启用WAL模式失败: %v", err)
-		// WAL模式失败不是致命错误，继续运行
+		return err
 	}
 
 	// 测试数据库连接
@@ -70,10 +111,25 @@ func InitDB(dbPath string) error {
 		return err
 	}
 
-	log.Printf("[数据库] 连接池配置完成，WAL模式已启用")
+	log.Printf("[数据库] SQLite=%s，WAL/FULL，每连接 busy_timeout=5000ms", ExpectedSQLiteVersion)
 
 	// 创建表
-	return createTables()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	changed, err := prepareDatabaseMigration(ctx, dbPath, existed)
+	if err != nil {
+		return err
+	}
+	if err := createTables(); err != nil {
+		return fmt.Errorf("database initialization or migration failed: %w", err)
+	}
+	if changed {
+		if err := finishDatabaseMigration(ctx); err != nil {
+			return err
+		}
+	}
+	ready = true
+	return nil
 }
 
 // configurePool 配置数据库连接池
@@ -117,8 +173,8 @@ func enableWAL() error {
 		return err
 	}
 
-	// 同步模式设置为NORMAL，平衡性能和数据安全
-	_, err = db.Exec("PRAGMA synchronous=NORMAL")
+	// DSN applies FULL to every new pooled connection, not just this one.
+	_, err = db.Exec("PRAGMA synchronous=FULL")
 	if err != nil {
 		return err
 	}
@@ -153,7 +209,12 @@ func ensureTableColumns(table string, cols []columnSpec) error {
 
 	// 使用参数化方式无法用于PRAGMA，只能拼接
 	// 但已校验表名安全
-	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
 		return err
 	}
@@ -175,6 +236,9 @@ func ensureTableColumns(table string, cols []columnSpec) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
 	for _, c := range cols {
 		if c.Name == "" || strings.TrimSpace(c.AddColumnSQL) == "" {
@@ -191,7 +255,7 @@ func ensureTableColumns(table string, cols []columnSpec) error {
 
 		// 安全的ALTER TABLE执行
 		sql := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", table, c.AddColumnSQL)
-		if _, err := db.Exec(sql); err != nil {
+		if _, err := tx.Exec(sql); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
 				continue
 			}
@@ -207,12 +271,12 @@ func ensureTableColumns(table string, cols []columnSpec) error {
 			if !isValidBackfillSQL(bf, table) {
 				return fmt.Errorf("非法回填SQL: %s", bf)
 			}
-			if _, err := db.Exec(bf); err != nil {
+			if _, err := tx.Exec(bf); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // isValidIdentifier 校验标识符（表名、列名）
@@ -337,6 +401,9 @@ func isValidBackfillSQL(sql, table string) bool {
 
 // createTables 创建必要的数据库表
 func createTables() error {
+	if err := createSystemMetricHistoryTables(); err != nil {
+		return err
+	}
 	var err error
 	// 创建用户表
 	_, err = db.Exec(`
@@ -472,9 +539,13 @@ func createTables() error {
 	if err := ensureTableColumns("navigation_items", []columnSpec{
 		{Name: "is_deleted", AddColumnSQL: "is_deleted INTEGER DEFAULT 0"},
 		{Name: "hidden_reason", AddColumnSQL: "hidden_reason TEXT DEFAULT ''"},
+		{Name: "hidden_at", AddColumnSQL: "hidden_at DATETIME"},
 		{Name: "icon_path", AddColumnSQL: "icon_path TEXT"},
 		{Name: "ai_generated", AddColumnSQL: "ai_generated INTEGER DEFAULT 0"},
 	}); err != nil {
+		return err
+	}
+	if err := createNavigationMaintenanceSchema(); err != nil {
 		return err
 	}
 
@@ -549,6 +620,9 @@ func createTables() error {
 	}
 
 	if err := createEnvironmentAndDeploymentTables(); err != nil {
+		return err
+	}
+	if err := createStorageDiscoveryTables(); err != nil {
 		return err
 	}
 	if err := createNotificationChannelTables(); err != nil {
@@ -996,44 +1070,21 @@ func RecordImageRemoteDigestFailure(repoTag string, errMsg string, firstBackoff 
 		secondBackoff = 48 * time.Hour
 	}
 
-	existing, err := GetImageRemoteDigestStatus(repoTag)
-	if err != nil {
-		return ImageRemoteDigestStatus{}, err
-	}
-
-	newFail := existing.FailCount + 1
-	if newFail > maxFail {
-		newFail = maxFail
-	}
-	unavailable := newFail >= maxFail
-
 	nowTime := time.Now().In(chinaLocation)
 	now := nowTime.Format(time.RFC3339)
-
-	nextCheckAt := ""
-	if !unavailable {
-		if newFail == 1 {
-			nextCheckAt = nowTime.Add(firstBackoff).Format(time.RFC3339)
-		} else {
-			nextCheckAt = nowTime.Add(secondBackoff).Format(time.RFC3339)
-		}
-	}
-
-	nextCheckAtSQL := sql.NullString{Valid: false}
-	if nextCheckAt != "" {
-		nextCheckAtSQL = sql.NullString{String: nextCheckAt, Valid: true}
-	}
-
-	_, err = db.Exec(`
+	firstCheck := nowTime.Add(firstBackoff).Format(time.RFC3339)
+	secondCheck := nowTime.Add(secondBackoff).Format(time.RFC3339)
+	nextCheckAtSQL := sql.NullString{String: firstCheck, Valid: maxFail > 1}
+	_, err := db.Exec(`
 	    INSERT INTO image_remote_digest_status (repo_tag, fail_count, unavailable, next_check_at, last_error, created_at, updated_at)
 	    VALUES (?, ?, ?, ?, ?, ?, ?)
 	    ON CONFLICT(repo_tag) DO UPDATE SET
-	      fail_count = excluded.fail_count,
-	      unavailable = excluded.unavailable,
-	      next_check_at = excluded.next_check_at,
+	      fail_count = MIN(image_remote_digest_status.fail_count + 1, ?),
+	      unavailable = CASE WHEN image_remote_digest_status.fail_count + 1 >= ? THEN 1 ELSE 0 END,
+	      next_check_at = CASE WHEN image_remote_digest_status.fail_count + 1 >= ? THEN NULL WHEN image_remote_digest_status.fail_count = 0 THEN ? ELSE ? END,
 	      last_error = excluded.last_error,
 	      updated_at = excluded.updated_at
-	`, repoTag, newFail, boolToInt(unavailable), nextCheckAtSQL, errMsg, now, now)
+	`, repoTag, 1, boolToInt(maxFail <= 1), nextCheckAtSQL, errMsg, now, now, maxFail, maxFail, maxFail, firstCheck, secondCheck)
 	if err != nil {
 		return ImageRemoteDigestStatus{}, err
 	}
@@ -1087,6 +1138,9 @@ type TaskLogRecord struct {
 
 func normalizeNotificationCategory(category string) string {
 	category = strings.TrimSpace(strings.ToLower(category))
+	if databaseEdition == "full" && category == "nas_butler_task" {
+		return category
+	}
 	switch category {
 	case "deploy_task", "git_task", "navigation_task", "volume_backup_task", "app_protection_task", "system":
 		return category
@@ -1132,6 +1186,9 @@ func emitNotification(notification Notification) {
 
 func inferNotificationCategory(message string) string {
 	message = strings.TrimSpace(message)
+	if databaseEdition == "full" && strings.HasPrefix(message, "NAS 管家：") {
+		return "nas_butler_task"
+	}
 	switch {
 	case strings.Contains(message, "应用部署") ||
 		strings.Contains(message, "Compose 项目") && (strings.Contains(message, "部署") ||
@@ -1234,6 +1291,11 @@ func SaveNotificationInEnvironment(environmentID string, n *Notification) error 
 	n.Category = normalizeNotificationCategory(n.Category)
 	n.EventType = normalizeNotificationEventType(n.EventType)
 	if !notificationCategoryAllowed(n.Category) {
+		// External delivery has its own preferences and does not require a row
+		// in the in-app inbox. The dispatcher applies channel category filters.
+		n.EnvironmentID = environmentID
+		n.CreatedAt = time.Now().In(chinaLocation).Format(time.RFC3339Nano)
+		emitNotification(*n)
 		return nil
 	}
 	now := time.Now().In(chinaLocation).Format(time.RFC3339)
@@ -1335,6 +1397,9 @@ func scanNotifications(rows *sql.Rows) ([]Notification, error) {
 			return nil, err
 		}
 		n.Category = normalizeNotificationCategory(n.Category)
+		if n.Category == "system" {
+			n.Category = inferNotificationCategory(n.Message)
+		}
 		n.EventType = normalizeNotificationEventType(n.EventType)
 		n.Read = readInt == 1
 		n.Hidden = hiddenInt == 1
@@ -1576,8 +1641,8 @@ func maybeResetAdminPassword() error {
 		return nil
 	}
 	adminPassword := os.Getenv("ADMIN_PASSWORD")
-	if adminPassword == "" {
-		adminPassword = "123456"
+	if err := ValidateAdminPassword(adminPassword); err != nil {
+		return fmt.Errorf("ADMIN_FORCE_RESET requires a valid ADMIN_PASSWORD: %w", err)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -1610,13 +1675,13 @@ func SnapshotDB(ctx context.Context, destination string) error {
 	if db == nil {
 		return fmt.Errorf("database is not initialized")
 	}
-	// VACUUM INTO 的文件名必须是 SQL 字面量，不能作为绑定参数，这里手动转义单引号。
-	escaped := strings.ReplaceAll(destination, "'", "''")
-	_, err := db.ExecContext(ctx, "VACUUM INTO '"+escaped+"'")
-	return err
+	return snapshotDatabase(ctx, db, destination)
 }
 
 func Close() error {
+	if processDatabaseLock != nil {
+		defer func() { _ = processDatabaseLock.Close(); processDatabaseLock = nil }()
+	}
 	if db != nil {
 		err := db.Close()
 		db = nil

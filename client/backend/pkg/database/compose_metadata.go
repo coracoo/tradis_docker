@@ -30,9 +30,8 @@ func SetComposeProjectRemark(environmentID, projectName, remark string) error {
 		return err
 	}
 	remark = strings.TrimSpace(remark)
-	if remark == "" {
-		return DeleteComposeProjectMetadata(environmentID, projectName)
-	}
+	// Keep an explicit empty value so legacy Compose-name metadata cannot
+	// reappear after the user clears the current directory's remark.
 	_, err = db.Exec(`
 		INSERT INTO compose_project_metadata (environment_id, project_name, remark, created_at, updated_at)
 		VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)

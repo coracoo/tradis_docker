@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -38,6 +39,7 @@ func RegisterScheduledTaskRoutes(r *gin.RouterGroup) {
 // RegisterCommunitySchedulerCallbacks installs callbacks needed by the local
 // scheduler. It deliberately leaves application protection unregistered.
 func RegisterCommunitySchedulerCallbacks() {
+	scheduler.SetContainerActionLease(acquireAutomatedContainerLease)
 	registerScheduledImageUpdateChecker(func(ctx context.Context, force bool) error {
 		_, err := runImageUpdateCheck(ctx, force)
 		return err
@@ -47,12 +49,32 @@ func RegisterCommunitySchedulerCallbacks() {
 
 // scheduledTaskInput 创建/更新请求体。
 type scheduledTaskInput struct {
-	Name        string `json:"name"`
-	TaskType    string `json:"task_type"`
-	CronExpr    string `json:"cron_expr"`
-	Target      string `json:"target"`
-	PayloadJSON string `json:"payload_json"`
-	Enabled     *bool  `json:"enabled"` // 指针：区分"未传"和"传 false"
+	Name           string `json:"name"`
+	TaskType       string `json:"task_type"`
+	CronExpr       string `json:"cron_expr"`
+	Target         string `json:"target"`
+	PayloadJSON    string `json:"payload_json"`
+	Enabled        *bool  `json:"enabled"` // 指针：区分"未传"和"传 false"
+	targetProvided bool
+}
+
+func (in *scheduledTaskInput) UnmarshalJSON(raw []byte) error {
+	type plain scheduledTaskInput
+	var decoded plain
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	*in = scheduledTaskInput(decoded)
+	value, present := fields["target"]
+	in.targetProvided = present
+	if present && string(value) == "null" {
+		return errors.New("target 必须是字符串，不能为 null")
+	}
+	return nil
 }
 
 func validTaskType(t string) bool {
@@ -87,7 +109,7 @@ func (in *scheduledTaskInput) validate(isCreate bool) (string, bool) {
 		return message, false
 	}
 	// 容器操作必须有目标
-	if (in.TaskType == scheduler.TaskContainerStart || in.TaskType == scheduler.TaskContainerStop || in.TaskType == scheduler.TaskContainerRestart) && in.Target == "" {
+	if (isCreate || in.targetProvided) && (in.TaskType == scheduler.TaskContainerStart || in.TaskType == scheduler.TaskContainerStop || in.TaskType == scheduler.TaskContainerRestart) && in.Target == "" {
 		return "容器操作必须指定目标容器", false
 	}
 	if !validateCronExpr(in.CronExpr) {
@@ -186,15 +208,10 @@ func updateScheduledTask(c *gin.Context) {
 		return
 	}
 	previous := existing
-	existing.Name = in.Name
-	existing.CronExpr = in.CronExpr
-	existing.Target = scheduledTaskTarget(existing, in.Target)
-	existing.PayloadJSON = in.PayloadJSON
-	if in.TaskType != "" {
-		existing.TaskType = in.TaskType
-	}
-	if in.Enabled != nil {
-		existing.Enabled = *in.Enabled
+	existing, err = mergeScheduledTaskUpdate(existing, in)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, err.Error(), nil)
+		return
 	}
 	if err := applyScheduledTaskUpdate(previous, existing); err != nil {
 		respondError(c, http.StatusInternalServerError, "更新定时任务失败", err)
@@ -202,6 +219,25 @@ func updateScheduledTask(c *gin.Context) {
 	}
 	_ = database.GetScheduledJobInEnvironment(environmentID, id, &existing)
 	c.JSON(http.StatusOK, gin.H{"job": existing})
+}
+
+func mergeScheduledTaskUpdate(existing database.ScheduledJob, in scheduledTaskInput) (database.ScheduledJob, error) {
+	updated := existing
+	updated.Name, updated.CronExpr, updated.PayloadJSON = in.Name, in.CronExpr, in.PayloadJSON
+	if in.TaskType != "" {
+		updated.TaskType = in.TaskType
+	}
+	if in.targetProvided || in.Target != "" {
+		updated.Target = scheduledTaskTarget(existing, in.Target)
+	}
+	if in.Enabled != nil {
+		updated.Enabled = *in.Enabled
+	}
+	final := scheduledTaskInput{Name: updated.Name, TaskType: updated.TaskType, CronExpr: updated.CronExpr, Target: updated.Target, PayloadJSON: updated.PayloadJSON, Enabled: &updated.Enabled, targetProvided: true}
+	if message, ok := final.validate(false); !ok {
+		return existing, errors.New(message)
+	}
+	return updated, nil
 }
 
 func applyScheduledTaskUpdate(previous, updated database.ScheduledJob) error {

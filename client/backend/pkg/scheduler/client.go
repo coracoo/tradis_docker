@@ -30,6 +30,19 @@ var imageUpdateChecker func(ctx context.Context, force bool) error
 // containerActionGuard is supplied by the API layer so scheduled container
 // actions share the same self-management protection as interactive actions.
 var containerActionGuard func(ctx context.Context, containerID string) error
+var containerActionLease func(context.Context, string) (func(), error)
+
+func SetContainerActionLease(acquire func(context.Context, string) (func(), error)) {
+	containerActionLease = acquire
+}
+
+type manualExecutionKey struct{}
+
+// IsManualExecution identifies a one-off run without changing its saved schedule.
+func IsManualExecution(ctx context.Context) bool {
+	manual, _ := ctx.Value(manualExecutionKey{}).(bool)
+	return manual
+}
 
 // RegisterImageUpdateChecker 由 api 包在 init 阶段调用，注入 runImageUpdateCheck 的包装。
 func RegisterImageUpdateChecker(fn func(ctx context.Context, force bool) error) {
@@ -43,6 +56,13 @@ func RegisterContainerActionGuard(fn func(ctx context.Context, containerID strin
 // executeJob 执行单个 job，写 task 记录，回填运行时字段。
 // manual=true 表示手动触发（不受 enabled 限制，不影响防重入外的下次调度）。
 func executeJob(job database.ScheduledJob, manual bool) error {
+	return executeJobWithContext(context.Background(), job, manual)
+}
+
+func executeJobWithContext(parent context.Context, job database.ScheduledJob, manual bool) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	if !manual && !job.Enabled {
 		return nil
 	}
@@ -97,8 +117,9 @@ func executeJob(job database.ScheduledJob, manual bool) error {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), scheduledTaskTimeout(job))
+	ctx, cancel := context.WithTimeout(parent, scheduledTaskTimeout(job))
 	defer cancel()
+	ctx = context.WithValue(ctx, manualExecutionKey{}, manual)
 
 	jobErr = dispatch(ctx, job, taskID, &seq)
 	return jobErr
@@ -130,12 +151,6 @@ func runContainerAction(ctx context.Context, job database.ScheduledJob, taskID s
 			}
 		}
 	}
-	cli, err := docker.NewDockerClient()
-	if err != nil {
-		return fmt.Errorf("创建 docker 客户端失败: %w", err)
-	}
-	defer cli.Close()
-
 	var errs []string
 	succeeded := 0
 	for _, id := range targets {
@@ -143,17 +158,31 @@ func runContainerAction(ctx context.Context, job database.ScheduledJob, taskID s
 		if id == "" {
 			continue
 		}
-		var actionErr error
-		switch job.TaskType {
-		case TaskContainerStart:
-			actionErr = cli.ContainerStart(ctx, id, types.ContainerStartOptions{})
-		case TaskContainerStop:
-			timeout := 10
-			actionErr = cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
-		case TaskContainerRestart:
-			timeout := 10
-			actionErr = cli.ContainerRestart(ctx, id, container.StopOptions{Timeout: &timeout})
-		}
+		actionErr := func() error {
+			if containerActionLease != nil {
+				release, err := containerActionLease(ctx, id)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
+			cli, err := docker.NewDockerClientWithContext(ctx)
+			if err != nil {
+				return fmt.Errorf("创建 docker 客户端失败: %w", err)
+			}
+			defer cli.Close()
+			switch job.TaskType {
+			case TaskContainerStart:
+				return cli.ContainerStart(ctx, id, types.ContainerStartOptions{})
+			case TaskContainerStop:
+				timeout := 10
+				return cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
+			case TaskContainerRestart:
+				timeout := 10
+				return cli.ContainerRestart(ctx, id, container.StopOptions{Timeout: &timeout})
+			}
+			return nil
+		}()
 		if actionErr != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", shortID(id), actionErr))
 			*seq++

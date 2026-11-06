@@ -1,9 +1,11 @@
 <template>
   <nav class="mobile-dock" role="navigation" aria-label="移动端底部导航">
     <div class="dock-items">
+      <SlidingSelectionIndicator active-selector=".dock-item[aria-current='page']" />
       <button
         v-for="item in dockItems"
         :key="item.path"
+        type="button"
         class="dock-item"
         :class="{ 'dock-item-active': isActive(item.path) }"
         :aria-label="item.label"
@@ -24,6 +26,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { sidebarCatalog } from '@edition/sidebar-catalog'
 import DynamicIcon from '../ui/DynamicIcon.vue'
+import SlidingSelectionIndicator from '../ui/SlidingSelectionIndicator.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -66,13 +69,17 @@ function navigate(path) {
   left: 0;
   right: 0;
   height: 64px;
-  background: var(--bg-elevated);
-  border-top: 1px solid var(--border-subtle);
+  background: var(--sidebar-bg);
+  border-top: 1px solid var(--sidebar-line);
+  box-shadow: var(--surface-shadow);
   z-index: 100;
   display: none;
 }
 
 .dock-items {
+  --selection-indicator-bg: var(--sidebar-selected);
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   justify-content: space-around;
@@ -82,28 +89,36 @@ function navigate(path) {
 }
 
 .dock-item {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
   padding: 8px 12px;
-  border-radius: 12px;
-  color: var(--text-tertiary);
+  border-radius: var(--control-radius);
+  color: var(--sidebar-muted);
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
+  transition: color var(--motion-duration-quick) var(--motion-ease-out), background-color var(--motion-duration-quick) var(--motion-ease-out);
   flex: 1;
   max-width: 80px;
 }
 
-.dock-item:hover {
-  color: var(--text-secondary);
+.dock-item:hover:not(.dock-item-active) {
+  color: var(--sidebar-ink);
+  background: var(--sidebar-hover);
 }
 
 .dock-item-active {
-  color: var(--color-primary-600);
+  color: var(--sidebar-selected-fg, var(--sidebar-ink));
+}
+
+.dock-item:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: -2px;
 }
 
 .dock-icon {
@@ -115,7 +130,7 @@ function navigate(path) {
 }
 
 .dock-label {
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
 }
 

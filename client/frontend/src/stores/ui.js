@@ -77,8 +77,9 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   // Modal 相关
+  let modalId = 0
   function openModal(component, props = {}) {
-    const id = Date.now()
+    const id = ++modalId
     modals.value.push({ id, component, props })
     return id
   }
@@ -106,20 +107,21 @@ export const useUiStore = defineStore('ui', () => {
     const { title = '确认', message = '确定执行此操作？', type = 'warning', confirmText = '确定', cancelText = '取消' } = options
 
     return new Promise((resolve) => {
-      openModal('ConfirmDialog', {
+      let settled = false
+      const finish = value => {
+        if (settled) return
+        settled = true
+        resolve(value)
+        closeModal(id)
+      }
+      const id = openModal('ConfirmDialog', {
         title,
         message,
         type,
         confirmText,
         cancelText,
-        onConfirm: () => {
-          resolve(true)
-          closeModal()
-        },
-        onCancel: () => {
-          resolve(false)
-          closeModal()
-        }
+        onConfirm: () => finish(true),
+        onCancel: () => finish(false)
       })
     })
   }

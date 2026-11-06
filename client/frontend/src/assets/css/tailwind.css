@@ -1,106 +1,111 @@
 @import "tailwindcss";
+@import "./resourceActions.css";
 
-/* ============================================
-   TRADIS Design System - Tailwind v4 Theme
-   ============================================ */
-
+/* Public, Community-shared: neutral surfaces, paired action colors and fixed status semantics. */
 @theme {
-  /* 主题色 - 海洋蓝（默认） */
-  --color-primary-50: #eff6ff;
-  --color-primary-100: #dbeafe;
-  --color-primary-200: #bfdbfe;
-  --color-primary-300: #93c5fd;
-  --color-primary-400: #60a5fa;
-  --color-primary-500: #3b82f6;
-  --color-primary-600: #2563eb;
-  --color-primary-700: #1d4ed8;
-  --color-primary-800: #1e40af;
-  --color-primary-900: #1e3a8a;
-  --color-primary-950: #172554;
+  /* primary */
+  --color-primary-50: #f9fdff;
+  --color-primary-100: #ebf9ff;
+  --color-primary-200: #ddf5ff;
+  --color-primary-300: #49d6ff;
+  --color-primary-400: #009ec0;
+  --color-primary-500: #007c92;
+  --color-primary-600: #00677f;
+  --color-primary-700: #004e60;
+  --color-primary-800: #004151;
+  --color-primary-900: #003543;
+  --color-primary-950: #001f28;
 
-  /* 中性灰 */
-  --color-gray-50: #f9fafb;
-  --color-gray-100: #f3f4f6;
-  --color-gray-200: #e5e7eb;
-  --color-gray-300: #d1d5db;
-  --color-gray-400: #9ca3af;
-  --color-gray-500: #6b7280;
-  --color-gray-600: #4b5563;
-  --color-gray-700: #374151;
-  --color-gray-800: #1f2937;
-  --color-gray-900: #111827;
-  --color-gray-950: #030712;
+  /* success */
+  --color-success-50: #f6fff1;
+  --color-success-100: #dfffdc;
+  --color-success-200: #a8ffaf;
+  --color-success-300: #00e560;
+  --color-success-400: #00a744;
+  --color-success-500: #007c30;
+  --color-success-600: #006e2a;
+  --color-success-700: #006024;
+  --color-success-800: #00531e;
+  --color-success-900: #003912;
+  --color-success-950: #002108;
 
-  /* 语义化颜色 */
-  --color-success-50: #ecfdf5;
-  --color-success-100: #d1fae5;
-  --color-success-200: #a7f3d0;
-  --color-success-300: #6ee7b7;
-  --color-success-400: #34d399;
-  --color-success-500: #10b981;
-  --color-success-600: #059669;
-  --color-success-700: #047857;
-  --color-success-800: #065f46;
-  --color-success-900: #064e3b;
-  
-  --color-warning-50: #fffbeb;
-  --color-warning-100: #fef3c7;
-  --color-warning-200: #fde68a;
-  --color-warning-300: #fcd34d;
-  --color-warning-400: #fbbf24;
-  --color-warning-500: #f59e0b;
-  --color-warning-600: #d97706;
-  --color-warning-700: #b45309;
-  --color-warning-800: #92400e;
-  --color-warning-900: #78350f;
-  
-  --color-danger-50: #fef2f2;
-  --color-danger-100: #fee2e2;
-  --color-danger-200: #fecaca;
-  --color-danger-300: #fca5a5;
-  --color-danger-400: #f87171;
-  --color-danger-500: #ef4444;
-  --color-danger-600: #dc2626;
-  --color-danger-700: #b91c1c;
-  --color-danger-800: #991b1b;
-  --color-danger-900: #7f1d1d;
-  
-  --color-info-50: #eff6ff;
-  --color-info-100: #dbeafe;
-  --color-info-200: #bfdbfe;
-  --color-info-300: #93c5fd;
-  --color-info-400: #60a5fa;
-  --color-info-500: #3b82f6;
-  --color-info-600: #2563eb;
-  --color-info-700: #1d4ed8;
-  --color-info-800: #1e40af;
-  --color-info-900: #1e3a8a;
+  /* warning */
+  --color-warning-50: #fffbff;
+  --color-warning-100: #fff4ef;
+  --color-warning-200: #ffe7d5;
+  --color-warning-300: #ffb77b;
+  --color-warning-400: #d97800;
+  --color-warning-500: #a15800;
+  --color-warning-600: #8f4e00;
+  --color-warning-700: #7e4300;
+  --color-warning-800: #6d3a00;
+  --color-warning-900: #4c2700;
+  --color-warning-950: #2e1500;
 
-  /* 辅助色 - Cyan */
-  --color-secondary-50: #ecfeff;
-  --color-secondary-100: #cffafe;
-  --color-secondary-200: #a5f3fc;
-  --color-secondary-300: #67e8f9;
-  --color-secondary-400: #22d3ee;
-  --color-secondary-500: #06b6d4;
-  --color-secondary-600: #0891b2;
-  --color-secondary-700: #0e7490;
-  --color-secondary-800: #155e75;
-  --color-secondary-900: #164e63;
-  --color-secondary-950: #083344;
+  /* danger */
+  --color-danger-50: #fffbff;
+  --color-danger-100: #fff4f3;
+  --color-danger-200: #ffe5e2;
+  --color-danger-300: #ffb4ac;
+  --color-danger-400: #ff544c;
+  --color-danger-500: #d70019;
+  --color-danger-600: #c00015;
+  --color-danger-700: #a90011;
+  --color-danger-800: #93000d;
+  --color-danger-900: #690006;
+  --color-danger-950: #410002;
 
-  /* 强调色 - Violet */
-  --color-accent-50: #f5f3ff;
-  --color-accent-100: #ede9fe;
-  --color-accent-200: #ddd6fe;
-  --color-accent-300: #c4b5fd;
-  --color-accent-400: #a78bfa;
-  --color-accent-500: #8b5cf6;
-  --color-accent-600: #7c3aed;
-  --color-accent-700: #6d28d9;
-  --color-accent-800: #5b21b6;
-  --color-accent-900: #4c1d95;
-  --color-accent-950: #2e1065;
+  /* info */
+  --color-info-50: #fbfcff;
+  --color-info-100: #f0f7ff;
+  --color-info-200: #d8eeff;
+  --color-info-300: #83cfff;
+  --color-info-400: #009bd6;
+  --color-info-500: #00729f;
+  --color-info-600: #00658d;
+  --color-info-700: #00587c;
+  --color-info-800: #004c6b;
+  --color-info-900: #00344b;
+  --color-info-950: #001e2d;
+
+  /* secondary */
+  --color-secondary-50: #fafbfb;
+  --color-secondary-100: #f3f6f7;
+  --color-secondary-200: #e0e7ea;
+  --color-secondary-300: #bdccd2;
+  --color-secondary-400: #85a2ac;
+  --color-secondary-500: #507a89;
+  --color-secondary-600: #456976;
+  --color-secondary-700: #3a5863;
+  --color-secondary-800: #2e464e;
+  --color-secondary-900: #23363c;
+  --color-secondary-950: #182529;
+
+  /* accent */
+  --color-accent-50: #fbfafc;
+  --color-accent-100: #f5f4f7;
+  --color-accent-200: #e6e3eb;
+  --color-accent-300: #cbc4d4;
+  --color-accent-400: #9f93b0;
+  --color-accent-500: #76658e;
+  --color-accent-600: #65577a;
+  --color-accent-700: #554966;
+  --color-accent-800: #433a51;
+  --color-accent-900: #342c3e;
+  --color-accent-950: #231e2b;
+
+  /* Neutral gray */
+  --color-gray-50: #fcfcfc;
+  --color-gray-100: #f6f6f6;
+  --color-gray-200: #ebebeb;
+  --color-gray-300: #d4d4d4;
+  --color-gray-400: #9e9e9e;
+  --color-gray-500: #777777;
+  --color-gray-600: #5e5e5e;
+  --color-gray-700: #474747;
+  --color-gray-800: #3b3b3b;
+  --color-gray-900: #262626;
+  --color-gray-950: #1b1b1b;
 
   /* 背景色 - 引用 CSS 变量 */
   --color-bg-primary: var(--bg-primary);
@@ -136,7 +141,7 @@
   --radius-full: 9999px;
 
   /* 字体 */
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Inter', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
 
   /* 响应式断点 */
@@ -160,32 +165,122 @@
    ============================================ */
 
 :root {
-  --bg-primary: #f8fafc;      /* slate-50，带微蓝调 */
-  --bg-secondary: #f1f5f9;    /* slate-100 */
-  --bg-tertiary: #e2e8f0;     /* slate-200 */
-  --bg-elevated: #ffffff;     /* 纯白 */
-  --bg-hover: #f1f5f9;        /* 悬停背景 */
-  --bg-selected: #e0f2fe;     /* 选中背景 */
-  --bg-focus: #eff6ff;        /* 焦点背景 */
-  --sidebar-bg: rgba(248, 251, 253, 0.92);
-  --sidebar-ink: #132033;
-  --sidebar-muted: #64748b;
-  --sidebar-subtle: #8ba0b6;
+  color-scheme: light;
+  --color-primary: var(--color-primary-500);
+  --primary-color: var(--color-primary-500);
+  --primary: var(--color-primary-500);
+  --bg-primary: #ffffff;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #f9f9f9;
+  --bg-elevated: #ffffff;
+  --bg-hover: #f6f6f6;
+  --bg-selected: var(--color-primary-100);
+  --bg-focus: var(--color-primary-50);
+  --header-bg: var(--bg-elevated);
+  --sidebar-bg: #f6f6f6;
+  --sidebar-ink: #282828;
+  --sidebar-muted: #5e5e5e;
+  --sidebar-subtle: #6a6a6a;
+  --sidebar-hover: #eeeeee;
+  --sidebar-selected: #e8e8e8;
+  --sidebar-selected-fg: var(--text-primary);
+  --sidebar-line: #dedede;
+  --sidebar-focus: #474747;
+  --sidebar-accent: #5e5e5e;
 
-  --text-primary: #111827;
-  --text-secondary: #475569;
-  --text-tertiary: #64748b;
-  --text-disabled: #94a3b8;
+  --text-primary: #1f1f1f;
+  --text-secondary: #4b4b4b;
+  --text-tertiary: #6a6a6a;
+  --text-disabled: #848484;
   --text-inverse: #ffffff;
   
-  --border-subtle: #cbd5e1;   /* slate-300 */
-  --border-default: #94a3b8;  /* slate-400 */
-  --border-strong: #64748b;   /* slate-500 */
-  --focus-ring: color-mix(in srgb, var(--color-primary-500) 45%, transparent);
+  --border-subtle: #e8e8e8;
+  --border-default: #d1d1d1;
+  --border-medium: var(--border-default);
+  --border-strong: #9e9e9e;
+  --panel-radius: 12px;
+  --workspace-bg: #ffffff;
+  --workspace-grid-line: rgb(41 108 255 / 0.09);
+  --panel-highlight: rgb(255 255 255 / 0.9);
+  --chrome-bg: #0295b6;
+  --chrome-fg: #001e50;
+  --chrome-soft: #ffffff;
+  --chrome-footer-bg: #0a2e36;
+  --chrome-footer-fg: #ffffff;
+  --chrome-accent-bg: #007c92;
+  --chrome-accent-fg: #ffffff;
+  --surface-mist: #e2e8f0;
+  --surface-auxiliary: var(--surface-mist);
+  --conversation-surface: #ffffff;
+  --detail-surface: var(--surface-auxiliary);
+  --section-surface: var(--detail-surface);
+  --section-border: var(--border-default);
+  --modal-surface: var(--bg-elevated);
+  --modal-header-surface: var(--section-surface);
+  --action-soft-bg: var(--color-primary-100);
+  --action-soft-hover: var(--color-primary-200);
+  --action-soft-fg: var(--status-primary-fg);
+  --action-soft-border: var(--color-primary-300);
+  --action-secondary-bg: var(--surface-auxiliary);
+  --action-secondary-hover: var(--surface-auxiliary);
+  --action-secondary-border: var(--border-default);
+  --control-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 2px 0 rgb(10 46 54 / 0.14), 0 3px 6px rgb(10 46 54 / 0.08);
+  --control-hover-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 2px 0 rgb(10 46 54 / 0.22), 0 5px 10px rgb(10 46 54 / 0.12);
+  --control-pressed-shadow: inset 0 2px 4px rgb(10 46 54 / 0.18);
+
+  --control-radius: 8px;
+  --surface-shadow: 0 1px 3px rgb(0 0 0 / 0.04), 0 5px 18px rgb(0 0 0 / 0.04);
+  --surface-hover-shadow: 0 2px 6px rgb(0 0 0 / 0.06), 0 8px 22px rgb(0 0 0 / 0.06);
+  --button-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 3px 0 rgb(10 46 54 / 0.25), 0 5px 10px rgb(10 46 54 / 0.12);
+  --action-primary-bg: #007c92;
+  --action-primary-hover: #007c92;
+  --action-primary-active: #0a2e36;
+  --action-primary-fg: #ffffff;
+  --action-semantic-fg: #ffffff;
+  --focus-ring: var(--color-primary-600);
+  --status-success-fg: var(--color-success-700);
+  --status-info-fg: var(--color-info-700);
+  --status-warning-fg: var(--color-warning-700);
+  --status-danger-fg: var(--color-danger-700);
+  --status-primary-fg: var(--color-primary-700);
+  --status-secondary-fg: var(--color-secondary-700);
+  --status-accent-fg: var(--color-accent-700);
+  --status-neutral-fg: var(--text-secondary);
+  --status-success-indicator: var(--color-success-400);
+  --status-info-indicator: var(--color-info-400);
+  --status-warning-indicator: var(--color-warning-400);
+  --status-danger-indicator: var(--color-danger-400);
+  --status-neutral-indicator: var(--text-tertiary);
+  --status-success-bg: var(--color-success-100);
+  --status-info-bg: var(--color-info-100);
+  --status-warning-bg: var(--color-warning-100);
+  --status-danger-bg: var(--color-danger-100);
+  --status-neutral-bg: var(--bg-tertiary);
+  --text-page-size: 22px;
+  --text-dialog-size: 20px;
+  --text-section-size: 16px;
+  --text-body-size: 14px;
+  --text-chat-size: 15px;
+  --text-meta-size: 12px;
+  --text-message-size: 12px;
+  --workspace-sidebar-width: clamp(210px, 19vw, 260px);
+  --catalog-card-min-height: 246px;
+  --catalog-card-padding: 14px;
+  --catalog-grid-gap: 12px;
+  --catalog-grid-min-width: 300px;
+  --text-message-color: var(--text-secondary);
+  --text-code-size: 13px;
+  --text-metric-size: 24px;
+  --control-height: 40px;
+  --control-height-sm: 32px;
+  --control-height-lg: 48px;
+  --table-header-height: 52px;
+  --shell-header-height: 64px;
+  --shell-transition-duration: 180ms;
 
   /* Motion system */
   --motion-duration-micro: 80ms;
-  --motion-duration-quick: 150ms;
+  --motion-duration-quick: 120ms;
   --motion-duration-fast: 250ms;
   --motion-duration-panel: 350ms;
   --motion-duration-slow: 400ms;
@@ -232,107 +327,89 @@
    ============================================ */
 
 html.dark {
-  --bg-primary: #0b1120;      /* 更深的 slate，避免大面积灰白 */
-  --bg-secondary: #111827;
-  --bg-tertiary: #1f2937;
-  --bg-elevated: #172033;
-  --bg-hover: #243149;
-  --bg-selected: color-mix(in srgb, var(--color-primary-500) 18%, var(--bg-elevated));
-  --bg-focus: color-mix(in srgb, var(--color-primary-500) 14%, var(--bg-elevated));
-  --sidebar-bg: rgba(23, 32, 51, 0.92);
-  --sidebar-ink: #f8fafc;
-  --sidebar-muted: #94a3b8;
-  --sidebar-subtle: #64748b;
+  color-scheme: dark;
+  --surface-auxiliary: var(--bg-elevated);
+  --conversation-surface: var(--bg-secondary);
+  --control-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), 0 2px 0 rgb(0 0 0 / 0.45), 0 3px 7px rgb(0 0 0 / 0.25);
+  --control-hover-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 2px 0 rgb(0 0 0 / 0.5), 0 5px 10px rgb(0 0 0 / 0.3);
+  --control-pressed-shadow: inset 0 2px 4px rgb(0 0 0 / 0.4);
+  --workspace-bg: #262626;
+  --workspace-grid-line: rgb(173 198 255 / 0.11);
+  --panel-highlight: rgb(255 255 255 / 0.1);
+  --button-shadow: 0 2px 5px rgb(0 0 0 / 0.3), inset 0 1px 0 rgb(255 255 255 / 0.2);
+  --chrome-bg: #0295b6;
+  --chrome-soft: #ffffff;
 
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-tertiary: #94a3b8;
-  --text-disabled: #64748b;
-  --text-inverse: #0f172a;
+  --bg-primary: #303030;
+  --bg-secondary: #262626;
+  --bg-tertiary: #3b3b3b;
+  --bg-elevated: #3b3b3b;
+  --bg-hover: #3b3b3b;
+  --bg-selected: color-mix(in srgb, var(--color-primary-300) 12%, var(--bg-secondary));
+  --bg-focus: var(--color-primary-50);
+  --sidebar-bg: #262626;
+  --sidebar-ink: #f1f1f1;
+  --sidebar-muted: #c6c6c6;
+  --sidebar-subtle: #ababab;
+  --sidebar-hover: #2a2a2a;
+  --sidebar-selected: #363636;
+  --sidebar-line: #3b3b3b;
+  --sidebar-focus: #c6c6c6;
+  --sidebar-accent: #c6c6c6;
+
+  --text-primary: #f1f1f1;
+  --text-secondary: #c6c6c6;
+  --text-tertiary: #ababab;
+  --text-disabled: #777777;
+  --text-inverse: #ffffff;
 
   /* 边框 - 深色模式 */
-  --border-subtle: #273449;
-  --border-default: #3d4b63;
-  --border-strong: #64748b;
-  --focus-ring: color-mix(in srgb, var(--color-primary-400) 55%, transparent);
+  --border-subtle: #525252;
+  --border-default: #525252;
+  --border-strong: #777777;
+  --surface-shadow: 0 3px 8px rgb(0 0 0 / 0.22), 0 12px 28px rgb(0 0 0 / 0.2);
+  --surface-hover-shadow: 0 5px 12px rgb(0 0 0 / 0.28), 0 14px 28px rgb(0 0 0 / 0.25);
+  --action-primary-bg: #007c92;
+  --action-primary-hover: #007c92;
+  --action-primary-active: #0a2e36;
+  --focus-ring: var(--color-primary-400);
+  --status-success-fg: var(--color-success-300);
+  --status-info-fg: var(--color-info-300);
+  --status-warning-fg: var(--color-warning-300);
+  --status-danger-fg: var(--color-danger-300);
+  --status-primary-fg: var(--color-primary-300);
+  --status-secondary-fg: var(--color-secondary-300);
+  --status-accent-fg: var(--color-accent-300);
+  --status-success-indicator: var(--color-success-300);
+  --status-info-indicator: var(--color-info-300);
+  --status-warning-indicator: var(--color-warning-300);
+  --status-danger-indicator: var(--color-danger-300);
 
   /* 深色模式下，所有复用 *-50 / *-100 的 hover、active、focus 都必须是暗色表面 tint。 */
   --color-primary-50: color-mix(in srgb, var(--color-primary-500) 10%, var(--bg-elevated));
   --color-primary-100: color-mix(in srgb, var(--color-primary-500) 18%, var(--bg-elevated));
   --color-primary-200: color-mix(in srgb, var(--color-primary-500) 30%, var(--bg-elevated));
-  --color-success-50: color-mix(in srgb, var(--color-success-500) 10%, var(--bg-elevated));
-  --color-success-100: color-mix(in srgb, var(--color-success-500) 18%, var(--bg-elevated));
-  --color-warning-50: color-mix(in srgb, var(--color-warning-500) 10%, var(--bg-elevated));
-  --color-warning-100: color-mix(in srgb, var(--color-warning-500) 18%, var(--bg-elevated));
-  --color-danger-50: color-mix(in srgb, var(--color-danger-500) 10%, var(--bg-elevated));
-  --color-danger-100: color-mix(in srgb, var(--color-danger-500) 18%, var(--bg-elevated));
-  --color-info-50: color-mix(in srgb, var(--color-info-500) 10%, var(--bg-elevated));
-  --color-info-100: color-mix(in srgb, var(--color-info-500) 18%, var(--bg-elevated));
+  --color-success-50: #002d0d;
+  --color-success-100: #003912;
+  --color-success-200: #00531e;
+  --color-warning-50: #3d1e00;
+  --color-warning-100: #4c2700;
+  --color-warning-200: #6d3a00;
+  --color-danger-50: #540004;
+  --color-danger-100: #690006;
+  --color-danger-200: #93000d;
+  --color-info-50: #00293c;
+  --color-info-100: #00344b;
+  --color-info-200: #004c6b;
+  --color-secondary-50: color-mix(in srgb, var(--color-secondary-500) 10%, var(--bg-elevated));
+  --color-secondary-100: color-mix(in srgb, var(--color-secondary-500) 18%, var(--bg-elevated));
+  --color-secondary-200: color-mix(in srgb, var(--color-secondary-500) 30%, var(--bg-elevated));
+  --color-accent-50: color-mix(in srgb, var(--color-accent-500) 10%, var(--bg-elevated));
+  --color-accent-100: color-mix(in srgb, var(--color-accent-500) 18%, var(--bg-elevated));
+  --color-accent-200: color-mix(in srgb, var(--color-accent-500) 30%, var(--bg-elevated));
 }
 
-/* ============================================
-   Theme Color Variants
-   ============================================ */
-
-[data-theme="violet"] {
-  --color-primary-500: #8b5cf6;
-  --color-primary-600: #7c3aed;
-  --color-primary-700: #6d28d9;
-}
-
-[data-theme="forest"] {
-  --color-primary-500: #10b981;
-  --color-primary-600: #059669;
-  --color-primary-700: #047857;
-}
-
-[data-theme="amber"] {
-  --color-primary-500: #f59e0b;
-  --color-primary-600: #d97706;
-  --color-primary-700: #b45309;
-}
-
-[data-theme="periwinkle"] {
-  --color-primary-500: #6667ab;
-  --color-primary-600: #54548c;
-  --color-primary-700: #434471;
-}
-
-[data-theme="magenta"] {
-  --color-primary-500: #be3455;
-  --color-primary-600: #9c2b46;
-  --color-primary-700: #7d2238;
-}
-
-[data-theme="marsala"] {
-  --color-primary-500: #955251;
-  --color-primary-600: #7a4342;
-  --color-primary-700: #623635;
-}
-
-[data-theme="mocha"] {
-  --color-primary-500: #a47764;
-  --color-primary-600: #866252;
-  --color-primary-700: #6c4f42;
-}
-
-[data-theme="orchid"] {
-  --color-primary-500: #b565a7;
-  --color-primary-600: #945389;
-  --color-primary-700: #77436e;
-}
-
-[data-theme="ultraviolet"] {
-  --color-primary-500: #5f4b8b;
-  --color-primary-600: #4e3e72;
-  --color-primary-700: #3f325c;
-}
-
-[data-theme="tangerine"] {
-  --color-primary-500: #f05442;
-  --color-primary-600: #c54536;
-  --color-primary-700: #9e372c;
-}
+/* Theme variants are generated by the shared catalog in utils/themeTokens.js. */
 
 /* ============================================
    Color-Mix Transparency System (方案1)
@@ -410,38 +487,38 @@ html.dark {
 /* 回退方案 - 不支持 color-mix 的浏览器使用预设值 */
 @supports not (color: color-mix(in srgb, red, blue)) {
   :root {
-    /* Ocean 主题 (默认) */
-    --color-primary-500-5: rgba(59, 130, 246, 0.05);
-    --color-primary-500-10: rgba(59, 130, 246, 0.1);
-    --color-primary-500-15: rgba(59, 130, 246, 0.15);
-    --color-primary-500-20: rgba(59, 130, 246, 0.2);
-    --color-primary-500-30: rgba(59, 130, 246, 0.3);
+    /* Default brand palette; saved themes overwrite these aliases on initialization. */
+    --color-primary-500-5: rgba(37, 99, 235, 0.05);
+    --color-primary-500-10: rgba(37, 99, 235, 0.1);
+    --color-primary-500-15: rgba(37, 99, 235, 0.15);
+    --color-primary-500-20: rgba(37, 99, 235, 0.2);
+    --color-primary-500-30: rgba(37, 99, 235, 0.3);
     
-    --color-success-500-10: rgba(16, 185, 129, 0.1);
-    --color-success-500-15: rgba(16, 185, 129, 0.15);
-    --color-success-500-20: rgba(16, 185, 129, 0.2);
-    --color-success-ring: rgba(16, 185, 129, 0.2);
+    --color-success-500-10: rgba(8, 127, 107, 0.1);
+    --color-success-500-15: rgba(8, 127, 107, 0.15);
+    --color-success-500-20: rgba(8, 127, 107, 0.2);
+    --color-success-ring: rgba(8, 127, 107, 0.2);
     
-    --color-warning-500-10: rgba(245, 158, 11, 0.1);
-    --color-warning-500-15: rgba(245, 158, 11, 0.15);
+    --color-warning-500-10: rgba(150, 103, 27, 0.1);
+    --color-warning-500-15: rgba(150, 103, 27, 0.15);
     
-    --color-danger-500-10: rgba(239, 68, 68, 0.1);
-    --color-danger-500-15: rgba(239, 68, 68, 0.15);
-    --color-danger-500-20: rgba(239, 68, 68, 0.2);
-    --color-danger-ring: rgba(239, 68, 68, 0.2);
+    --color-danger-500-10: rgba(181, 72, 72, 0.1);
+    --color-danger-500-15: rgba(181, 72, 72, 0.15);
+    --color-danger-500-20: rgba(181, 72, 72, 0.2);
+    --color-danger-ring: rgba(181, 72, 72, 0.2);
     
     --color-gray-500-10: rgba(107, 114, 128, 0.1);
     --color-gray-500-20: rgba(107, 114, 128, 0.2);
     
-    --color-info-500-10: rgba(59, 130, 246, 0.1);
-    --color-info-500-15: rgba(59, 130, 246, 0.15);
-    --color-info-500-20: rgba(59, 130, 246, 0.2);
+    --color-info-500-10: rgba(65, 110, 156, 0.1);
+    --color-info-500-15: rgba(65, 110, 156, 0.15);
+    --color-info-500-20: rgba(65, 110, 156, 0.2);
     
-    --ring-primary: rgba(59, 130, 246, 0.1);
-    --ring-success: rgba(16, 185, 129, 0.2);
-    --ring-danger: rgba(239, 68, 68, 0.2);
-    --ring-warning: rgba(245, 158, 11, 0.15);
-    --shadow-primary: rgba(59, 130, 246, 0.15);
+    --ring-primary: rgba(23, 116, 95, 0.1);
+    --ring-success: rgba(43, 125, 87, 0.2);
+    --ring-danger: rgba(181, 72, 72, 0.2);
+    --ring-warning: rgba(150, 103, 27, 0.15);
+    --shadow-primary: rgba(23, 116, 95, 0.15);
     
     --backdrop-bg: rgba(255, 255, 255, 0.5);
     --overlay-bg: rgba(0, 0, 0, 0.5);
@@ -456,116 +533,6 @@ html.dark {
     --surface-white: rgba(255, 255, 255, 0.1);
     --border-white: rgba(255, 255, 255, 0.15);
     --hover-white: rgba(255, 255, 255, 0.05);
-  }
-  
-  /* Violet 主题 */
-  [data-theme="violet"] {
-    --color-primary-500-5: rgba(139, 92, 246, 0.05);
-    --color-primary-500-10: rgba(139, 92, 246, 0.1);
-    --color-primary-500-15: rgba(139, 92, 246, 0.15);
-    --color-primary-500-20: rgba(139, 92, 246, 0.2);
-    --color-primary-500-30: rgba(139, 92, 246, 0.3);
-    --ring-primary: rgba(139, 92, 246, 0.1);
-    --shadow-primary: rgba(139, 92, 246, 0.15);
-  }
-  
-  /* Forest 主题 */
-  [data-theme="forest"] {
-    --color-primary-500-5: rgba(16, 185, 129, 0.05);
-    --color-primary-500-10: rgba(16, 185, 129, 0.1);
-    --color-primary-500-15: rgba(16, 185, 129, 0.15);
-    --color-primary-500-20: rgba(16, 185, 129, 0.2);
-    --color-primary-500-30: rgba(16, 185, 129, 0.3);
-    --ring-primary: rgba(16, 185, 129, 0.1);
-    --shadow-primary: rgba(16, 185, 129, 0.15);
-  }
-  
-  /* Amber 主题 */
-  [data-theme="amber"] {
-    --color-primary-500-5: rgba(245, 158, 11, 0.05);
-    --color-primary-500-10: rgba(245, 158, 11, 0.1);
-    --color-primary-500-15: rgba(245, 158, 11, 0.15);
-    --color-primary-500-20: rgba(245, 158, 11, 0.2);
-    --color-primary-500-30: rgba(245, 158, 11, 0.3);
-    --ring-primary: rgba(245, 158, 11, 0.1);
-    --shadow-primary: rgba(245, 158, 11, 0.15);
-  }
-
-  /* Periwinkle 主题（Pantone Very Peri 2022） */
-  [data-theme="periwinkle"] {
-    --color-primary-500-5: rgba(102, 103, 171, 0.05);
-    --color-primary-500-10: rgba(102, 103, 171, 0.1);
-    --color-primary-500-15: rgba(102, 103, 171, 0.15);
-    --color-primary-500-20: rgba(102, 103, 171, 0.2);
-    --color-primary-500-30: rgba(102, 103, 171, 0.3);
-    --ring-primary: rgba(102, 103, 171, 0.1);
-    --shadow-primary: rgba(102, 103, 171, 0.15);
-  }
-
-  /* Magenta 主题（Pantone Viva Magenta 2023） */
-  [data-theme="magenta"] {
-    --color-primary-500-5: rgba(190, 52, 85, 0.05);
-    --color-primary-500-10: rgba(190, 52, 85, 0.1);
-    --color-primary-500-15: rgba(190, 52, 85, 0.15);
-    --color-primary-500-20: rgba(190, 52, 85, 0.2);
-    --color-primary-500-30: rgba(190, 52, 85, 0.3);
-    --ring-primary: rgba(190, 52, 85, 0.1);
-    --shadow-primary: rgba(190, 52, 85, 0.15);
-  }
-
-  /* Marsala 主题（Pantone Marsala 2015） */
-  [data-theme="marsala"] {
-    --color-primary-500-5: rgba(149, 82, 81, 0.05);
-    --color-primary-500-10: rgba(149, 82, 81, 0.1);
-    --color-primary-500-15: rgba(149, 82, 81, 0.15);
-    --color-primary-500-20: rgba(149, 82, 81, 0.2);
-    --color-primary-500-30: rgba(149, 82, 81, 0.3);
-    --ring-primary: rgba(149, 82, 81, 0.1);
-    --shadow-primary: rgba(149, 82, 81, 0.15);
-  }
-
-  /* Mocha 主题（Pantone Mocha Mousse 2025） */
-  [data-theme="mocha"] {
-    --color-primary-500-5: rgba(164, 119, 100, 0.05);
-    --color-primary-500-10: rgba(164, 119, 100, 0.1);
-    --color-primary-500-15: rgba(164, 119, 100, 0.15);
-    --color-primary-500-20: rgba(164, 119, 100, 0.2);
-    --color-primary-500-30: rgba(164, 119, 100, 0.3);
-    --ring-primary: rgba(164, 119, 100, 0.1);
-    --shadow-primary: rgba(164, 119, 100, 0.15);
-  }
-
-  /* Orchid 主题（Pantone Radiant Orchid 2014） */
-  [data-theme="orchid"] {
-    --color-primary-500-5: rgba(181, 101, 167, 0.05);
-    --color-primary-500-10: rgba(181, 101, 167, 0.1);
-    --color-primary-500-15: rgba(181, 101, 167, 0.15);
-    --color-primary-500-20: rgba(181, 101, 167, 0.2);
-    --color-primary-500-30: rgba(181, 101, 167, 0.3);
-    --ring-primary: rgba(181, 101, 167, 0.1);
-    --shadow-primary: rgba(181, 101, 167, 0.15);
-  }
-
-  /* Ultraviolet 主题（Pantone Ultra Violet 2018） */
-  [data-theme="ultraviolet"] {
-    --color-primary-500-5: rgba(95, 75, 139, 0.05);
-    --color-primary-500-10: rgba(95, 75, 139, 0.1);
-    --color-primary-500-15: rgba(95, 75, 139, 0.15);
-    --color-primary-500-20: rgba(95, 75, 139, 0.2);
-    --color-primary-500-30: rgba(95, 75, 139, 0.3);
-    --ring-primary: rgba(95, 75, 139, 0.1);
-    --shadow-primary: rgba(95, 75, 139, 0.15);
-  }
-
-  /* Tangerine 主题（Pantone Tangerine Tango 2012） */
-  [data-theme="tangerine"] {
-    --color-primary-500-5: rgba(240, 84, 66, 0.05);
-    --color-primary-500-10: rgba(240, 84, 66, 0.1);
-    --color-primary-500-15: rgba(240, 84, 66, 0.15);
-    --color-primary-500-20: rgba(240, 84, 66, 0.2);
-    --color-primary-500-30: rgba(240, 84, 66, 0.3);
-    --ring-primary: rgba(240, 84, 66, 0.1);
-    --shadow-primary: rgba(240, 84, 66, 0.15);
   }
   
   html.dark {
@@ -594,10 +561,25 @@ html {
   transition: background-color var(--motion-duration-fast) ease, color var(--motion-duration-fast) ease;
 }
 
-/* P1: 所有使用 CSS 变量的元素添加过渡 */
-*,
-*::before,
-*::after {
+body {
+  font-size: var(--text-body-size);
+  line-height: 1.57;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+}
+button, input, select, textarea { font-family: inherit; }
+:where(h1) { font-size: var(--text-page-size); line-height: 1.36; font-weight: 600; }
+:where(h2, h3) { font-size: var(--text-section-size); line-height: 1.5; font-weight: 600; }
+:where(button, a, [role="button"], input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  :where(button, [role="button"], input:not([type="checkbox"]):not([type="radio"]), select) { min-height: 44px; }
+}
+
+/* Interactive feedback only: static content does not animate on hover. */
+:where(button, a, input, select, textarea, [role="button"], [role="tab"]) {
   transition: background-color var(--motion-duration-quick) ease,
               border-color var(--motion-duration-quick) ease,
               box-shadow var(--motion-duration-quick) ease,
@@ -638,15 +620,15 @@ body {
   outline-offset: 2px;
 }
 
-/* 滚动条样式：纤细圆角，默认淡显，悬停增强 */
+/* Shared medium viewport scrollbar; fading text and compact controls opt out. */
 * {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--text-tertiary, #64748b) 18%, transparent) transparent;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
@@ -655,12 +637,19 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--text-tertiary, #64748b) 18%, transparent);
-  border-radius: 9999px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text-tertiary, #64748b) 38%, transparent);
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text-secondary, #475569) 45%, transparent);
+  background-clip: padding-box;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-color: color-mix(in srgb, var(--text-tertiary, #64748b) 38%, transparent) transparent; }
 }
 
 /* ============================================
@@ -923,22 +912,6 @@ button:not(.no-btn-effect),
   -webkit-user-select: none;
 }
 
-/* Active 态微反馈 - scale(0.98) 更精致 */
-button:not(.no-btn-effect):active:not(:disabled),
-.btn:active:not(:disabled),
-.action-btn:active:not(:disabled),
-.icon-btn:active:not(:disabled),
-.nav-item:active:not(.nav-item-active),
-.category-tab:active:not(.active),
-.link-item:active,
-.load-more-btn:active:not(:disabled),
-.refresh-btn:active:not(:disabled),
-.header-btn:active:not(:disabled),
-.menu-item:active {
-  transform: scale(0.98);
-  transition-duration: var(--motion-duration-micro);
-}
-
 /* 涟漪效果容器：确保子内容在涟漪之上 */
 [v-ripple],
 .ripple-enabled {
@@ -953,28 +926,61 @@ button:not(.no-btn-effect):active:not(:disabled),
 }
 
 /* 资源页刷新按钮：以 Containers 页面工具栏按钮为统一基准 */
+/* Command families only: navigation, disclosure, table icons and links stay flat.
+   The same roles cover page actions, editors and modal footers. */
+:is(.btn, .primary-btn, .secondary-btn, .primary-action, .secondary-action, .tb-btn, .toolbar-btn, .detail-action,
+    .resource-refresh-btn, .deploy-btn, .btn-deploy, .purchase-btn,
+    .memory-save-btn, .memory-cancel-btn, .memory-refresh-btn, .toast-btn,
+    .onboarding-banner-btn, .check-update-btn, .dialog-btn, .login-btn,
+    .load-more-btn, .compact-action, .tour-btn):where(:not(:disabled):not(.is-disabled):not(.icon-only):not(.btn-text):not(.btn-icon):not(.btn-close)) {
+  box-shadow: var(--command-shadow, var(--control-shadow));
+}
+:is(.primary-btn, .primary-action, .btn-primary, .deploy-btn, .btn-deploy, .purchase-btn,
+    .memory-save-btn, .toast-btn, .login-btn, .onboarding-banner-btn.primary,
+    .compact-action.is-primary):not(:disabled):not(.is-disabled) { --command-shadow: var(--button-shadow); }
+:is(.btn, .primary-btn, .secondary-btn, .primary-action, .secondary-action, .tb-btn, .toolbar-btn, .detail-action,
+    .resource-refresh-btn, .deploy-btn, .btn-deploy, .purchase-btn,
+    .memory-save-btn, .memory-cancel-btn, .memory-refresh-btn, .toast-btn,
+    .onboarding-banner-btn, .check-update-btn, .dialog-btn, .login-btn,
+    .load-more-btn, .compact-action, .tour-btn):hover:where(:not(:disabled):not(.is-disabled):not(.icon-only):not(.btn-text):not(.btn-icon):not(.btn-close)) {
+  box-shadow: var(--control-hover-shadow);
+}
+:is(.btn, .primary-btn, .secondary-btn, .primary-action, .secondary-action, .tb-btn, .toolbar-btn, .detail-action,
+    .resource-refresh-btn, .deploy-btn, .btn-deploy, .purchase-btn,
+    .memory-save-btn, .memory-cancel-btn, .memory-refresh-btn, .toast-btn,
+    .onboarding-banner-btn, .check-update-btn, .dialog-btn, .login-btn,
+    .load-more-btn, .compact-action, .tour-btn):active:where(:not(:disabled):not(.is-disabled):not(.icon-only):not(.btn-text):not(.btn-icon):not(.btn-close)) {
+  box-shadow: var(--control-pressed-shadow);
+}
+
+/* Same 40px control frame as search, sort and primary actions. */
+.icon-btn:not(:disabled) { box-shadow: var(--control-shadow); }
+.icon-btn:hover:not(:disabled) { box-shadow: var(--control-hover-shadow); }
+.icon-btn:active:not(:disabled) { box-shadow: var(--control-pressed-shadow); }
+
 .resource-refresh-btn {
-  display: inline-flex !important;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 38px;
-  width: 38px !important;
-  min-width: 38px;
-  max-width: 38px;
-  height: 38px !important;
-  min-height: 38px;
-  padding: 0 !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 10px !important;
-  background: var(--bg-elevated) !important;
+  flex: 0 0 var(--control-height);
+  width: var(--control-height);
+  min-width: var(--control-height);
+  height: var(--control-height);
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--control-radius);
+  background: var(--action-secondary-bg);
   color: var(--text-secondary);
   cursor: pointer;
 }
-
 .resource-refresh-btn:hover:not(:disabled) {
-  background: var(--bg-secondary) !important;
-  border-color: var(--border-default) !important;
+  background: var(--action-secondary-hover);
+  border-color: var(--border-strong);
   color: var(--text-primary);
+}
+.resource-refresh-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .resource-refresh-btn.is-spinning .resource-refresh-icon {
@@ -994,17 +1000,16 @@ button:disabled,
   cursor: not-allowed;
 }
 
-/* 卡片类元素的点击反馈 */
+/* Interactive cards change color/border without shifting geometry. */
 .app-card,
 .notification-item,
 .result-item {
-  transition: transform var(--motion-duration-quick) var(--motion-ease-out), box-shadow var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out);
+  transition: background-color var(--motion-duration-quick) ease, border-color var(--motion-duration-quick) ease, box-shadow var(--motion-duration-quick) ease;
 }
 
 .app-card:active,
 .notification-item:active,
 .result-item:active {
-  transform: scale(0.995);
   transition-duration: var(--motion-duration-micro);
 }
 

@@ -131,7 +131,7 @@ async function runStep(step) {
   if (step.openDockerSettings) onboarding.openDockerSettings = true
   else onboarding.openDockerSettings = false
 
-  if (step.route && route.path !== step.route) {
+  if (step.route && route.fullPath !== router.resolve(step.route).fullPath) {
     try { await router.push(step.route) } catch { /* navigation aborted */ }
   }
   const el = await waitForSelector(step.anchor, { timeout: 3000 })
@@ -237,20 +237,20 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   border: 1px solid transparent;
 }
 
 .tour-rail-node.is-current {
-  background: color-mix(in srgb, var(--color-primary-500, var(--color-primary)) 14%, transparent);
-  color: var(--color-primary-700, var(--color-primary));
-  border-color: var(--color-primary-400, var(--color-primary));
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-color: var(--border-default);
 }
 
 .tour-rail-node.is-done {
   background: var(--color-success-100, var(--bg-tertiary));
-  color: var(--color-success-700, var(--text-primary));
+  color: var(--status-success-fg);
 }
 
 .tour-content {
@@ -260,7 +260,7 @@ onBeforeUnmount(() => {
 .tour-eyebrow {
   margin: 0 0 4px;
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -268,14 +268,14 @@ onBeforeUnmount(() => {
 .tour-title {
   margin: 0 0 6px;
   color: var(--text-primary);
-  font-size: 1rem;
+  font-size: var(--text-section-size);
   font-weight: 650;
 }
 
 .tour-text {
   margin: 0 0 14px;
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   line-height: 1.55;
 }
 
@@ -284,25 +284,27 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .tour-btn {
-  min-height: 34px;
-  padding: 0 14px;
+  min-height: var(--control-height);
+  padding: 8px 14px;
   border: 1px solid var(--border-default);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .tour-btn:hover {
-  border-color: var(--color-primary-400, var(--color-primary));
-  color: var(--color-primary-700, var(--color-primary));
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .tour-btn.ghost {
@@ -316,15 +318,17 @@ onBeforeUnmount(() => {
 }
 
 .tour-btn.primary {
-  border-color: var(--color-primary-600, var(--color-primary));
-  background: linear-gradient(135deg, var(--color-primary-500, var(--color-primary)), var(--color-primary-700, var(--color-primary)));
-  color: var(--text-inverse, #fff);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .tour-btn.primary:hover {
-  color: var(--text-inverse, #fff);
-  filter: brightness(1.04);
+  background: var(--action-primary-hover);
+  color: var(--action-primary-fg);
 }
+
+.tour-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: no-preference) {
   .tour-spotlight {

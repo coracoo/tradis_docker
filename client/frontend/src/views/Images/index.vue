@@ -1,5 +1,5 @@
 <template>
-  <ResourceWorkbench class="images-page images-workbench" role="main" aria-label="镜像管理" remote-context>
+  <ResourceWorkbench class="images-page images-workbench" role="main" aria-label="镜像管理" remote-context :read-state="dockerResources.resources.images">
     <template #rail>
       <section class="resource-rail" aria-label="镜像概览">
         <article v-for="item in imageRail" :key="item.label" class="rail-card" :class="item.tone">
@@ -59,17 +59,18 @@
           compact
         />
         <button
-          v-if="activeTab === 'images'"
+          v-if="activeTab === 'images' && !isRemoteEnvironment"
           data-remote-write
           class="check-update-btn"
           :class="{ 'is-spinning': checkingUpdates }"
+          :disabled="checkingUpdates"
           title="检测更新"
           @click="checkUpdates"
         >
-          <DynamicIcon name="cloud-download" :size="14" />
+          <DynamicIcon name="check-updates" :size="14" />
           <span>检测更新</span>
         </button>
-        <span v-else class="cache-summary">
+        <span v-else-if="activeTab !== 'images'" class="cache-summary">
           共 {{ cacheCount }} 项，{{ cacheActiveCount }} 项使用中，占用 {{ cacheTotalSize }}
         </span>
       </div>
@@ -90,7 +91,7 @@
       <template v-if="activeTab === 'images'">
         <div class="toolbar-right">
           <button
-            v-if="viewMode !== 'grid' && checkedImages.length > 0"
+            v-if="checkedImages.length > 0"
             v-ripple
             data-remote-write
             class="secondary-btn batch-danger"
@@ -170,7 +171,12 @@
     </ResourcePanel>
 
     <ResourceBoard v-else>
-      <ResourcePanel>
+      <ResourcePanel
+        v-model:checked-keys="checkedImageIds"
+        :selection-items="paginatedImages"
+        selection-key="Id"
+        :selection-disabled="loading || imagesBusy || batchWorking"
+      >
         <CardGrid
           v-if="viewMode === 'grid'"
           :items="paginatedImages"
@@ -182,15 +188,25 @@
             <ImageCard
               v-for="image in items"
               :key="image.Id"
+              :data-selection-key="image.Id"
               :image="image"
               :in-use-ids="inUseImageIds"
-              :class="{ 'is-selected': selectedSummaryImage?.Id === image.Id }"
+              :class="{ 'is-selected': selectedSummaryImage?.Id === image.Id, 'is-checked': checkedImageIds.includes(image.Id) }"
               @click="selectImage(image)"
               @export="handleExport(image)"
               @tag="handleTag(image)"
               @remove="handleRemove(image)"
               @update="handleUpdate(image)"
-            />
+            >
+              <template #selection>
+                <ResourceSelectionCheckbox
+                  :checked="checkedImageIds.includes(image.Id)"
+                  :label="`选择镜像 ${getImageName(image)}`"
+                  :disabled="batchWorking"
+                  @change="toggleImageCheck(image.Id)"
+                />
+              </template>
+            </ImageCard>
           </template>
         </CardGrid>
 
@@ -200,6 +216,7 @@
           :rows="paginatedImages"
           table-key="images-v3"
           row-key="Id"
+          :row-class="image => ({ 'is-checked': checkedImageIds.includes(image.Id) })"
           :selected-key="selectedSummaryImage?.Id || ''"
           :loading="loading"
           aria-label="镜像列表"
@@ -247,22 +264,23 @@
               <span class="resource-name-copy">
                 <span class="image-name-line">
                   <strong>{{ getImageName(image) }}</strong>
-                  <span
+                  <FadingScrollText
                     v-if="getImageTagList(image).length"
+                    as="span"
+                    axis="x"
                     class="image-inline-tags"
+                    data-fading-scroll-ignore
                     :title="getImageTags(image)"
                   >
                     <span
-                      v-for="tag in getImageTagList(image).slice(0, 3)"
+                      v-for="tag in getImageTagList(image)"
                       :key="tag"
                       class="image-inline-tag"
+                      data-resource-badge="image-tag"
                     >
                       {{ tag }}
                     </span>
-                    <span v-if="getImageTagList(image).length > 3" class="image-inline-tag more">
-                      +{{ getImageTagList(image).length - 3 }}
-                    </span>
-                  </span>
+                  </FadingScrollText>
                 </span>
                 <small>{{ shortImageId(image.Id) }}</small>
               </span>
@@ -272,29 +290,29 @@
             <StatusBadge :status="inUseImageIds.has(image.Id) ? 'used' : 'unused'" variant="minimal" />
           </template>
           <template #cell-update="{ row: image }">
-            <StatusBadge v-if="image.hasUpdate" status="update" label="可更新" variant="minimal" />
+            <span v-if="image.hasUpdate" data-resource-badge="update"><DynamicIcon name="cloud-download" :size="14" />更新</span>
             <span v-else class="empty-cell">-</span>
           </template>
-          <template #cell-size="{ row: image }">{{ formatBytes(image.Size) }}</template>
+          <template #cell-size="{ row: image }">{{ image.Size >= 0 ? formatBytes(image.Size) : '未知' }}</template>
           <template #cell-created="{ row: image }">{{ formatTime(image.Created) }}</template>
           <template #cell-actions="{ row: image }">
-            <div class="cell-actions" data-remote-write>
-              <button class="table-btn success" title="运行" @click.stop="handleRun(image)">
+            <ResourceRowActions class="cell-actions" data-remote-write>
+              <button class="table-btn success" data-resource-action="start" title="运行" @click.stop="handleRun(image)">
                 <DynamicIcon name="play" :size="14" />
               </button>
-              <button v-if="image.hasUpdate" class="table-btn update" title="更新" @click.stop="handleUpdate(image)">
+              <button v-if="image.hasUpdate" class="table-btn update" data-resource-action="update" title="更新" @click.stop="handleUpdate(image)">
                 <DynamicIcon name="cloud-download" :size="14" />
               </button>
-              <button class="table-btn" title="导出" @click.stop="handleExport(image)">
+              <button class="table-btn" data-resource-action="export" title="导出" @click.stop="handleExport(image)">
                 <DynamicIcon name="download" :size="14" />
               </button>
-              <button class="table-btn" title="修改标签" @click.stop="handleTag(image)">
+              <button class="table-btn" data-resource-action="tag" title="修改标签" @click.stop="handleTag(image)">
                 <DynamicIcon name="tag" :size="14" />
               </button>
-              <button class="table-btn danger" :disabled="inUseImageIds.has(image.Id)" title="删除" @click.stop="handleRemove(image)">
+              <button class="table-btn danger" data-resource-action="remove" :disabled="inUseImageIds.has(image.Id)" title="删除" @click.stop="handleRemove(image)">
                 <DynamicIcon name="delete" :size="14" />
               </button>
-            </div>
+            </ResourceRowActions>
           </template>
           <template #empty>
             <EmptyState v-bind="emptyProps" />
@@ -355,11 +373,11 @@
           </div>
           <div>
             <span>更新</span>
-            <strong>{{ selectedSummaryImage?.hasUpdate ? '可更新' : '-' }}</strong>
+            <strong>{{ selectedSummaryImage?.hasUpdate ? '更新' : '-' }}</strong>
           </div>
           <div>
             <span>大小</span>
-            <strong>{{ selectedSummaryImage ? formatBytes(selectedSummaryImage.Size) : imageRail[3]?.value }}</strong>
+            <strong>{{ selectedSummaryImage ? (selectedSummaryImage.Size >= 0 ? formatBytes(selectedSummaryImage.Size) : '未知') : imageRail[3]?.value }}</strong>
           </div>
           <div>
             <span>创建</span>
@@ -529,7 +547,7 @@
               @change="selectUpdateTag(index)"
             />
             <span class="tag-name" :class="{ 'has-update': tag.hasUpdate }">{{ tag.name }}</span>
-            <span v-if="tag.hasUpdate" class="tag-update-badge">可更新</span>
+            <span v-if="tag.hasUpdate" class="tag-update-badge" data-resource-badge="update"><DynamicIcon name="cloud-download" :size="14" />更新</span>
           </label>
         </div>
       </div>
@@ -566,7 +584,7 @@
       </div>
       <template #footer>
         <button class="btn btn-default" @click="showTagDialog = false">取消</button>
-        <button class="btn btn-primary" :disabled="!tagForm.repo || !tagForm.tag" @click="saveTag">保存</button>
+        <button class="btn btn-primary" :disabled="!tagForm.repo || !tagForm.tag || singleActions.isRunning(environmentId + ':tag')" @click="saveTag">保存</button>
       </template>
     </Modal>
 
@@ -592,8 +610,8 @@
 
         <div class="detail-section">
           <h4>标签</h4>
-          <div class="detail-tags">
-            <span v-for="tag in detailTags" :key="tag" class="detail-tag">{{ tag }}</span>
+          <div class="detail-tags" data-fading-scroll-ignore>
+            <span v-for="tag in detailTags" :key="tag" class="detail-tag" data-resource-badge="image-tag">{{ tag }}</span>
             <span v-if="detailTags.length === 0" class="muted">无标签</span>
           </div>
         </div>
@@ -632,6 +650,8 @@
 </template>
 
 <script setup>
+import { useExclusiveAction } from '@/composables/useExclusiveAction.js'
+const singleActions = useExclusiveAction()
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDockerResourcesStore } from '@/stores/dockerResources.js'
@@ -639,7 +659,9 @@ import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import { useUiStore } from '@/stores/ui.js'
 import { images } from '@edition/api'
 import { currentEnvironmentId } from '@edition/current-environment'
-import { formatBytes, formatDockerImageReference, formatTimeTwoLines } from '@/utils/format.js'
+import { formatBytes, formatDockerImageReference } from '@/utils/format.js'
+import { formatResourceTime } from '@/components/resource-workbench/resourcePresentation.js'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { useViewMode } from '@/composables/useViewMode.js'
 import { useSort } from '@/composables/useSort.js'
 // 组件
@@ -656,28 +678,34 @@ import StatusBadge from '@/components/ui/StatusBadge.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import AnchoredMenu from '@/components/ui/AnchoredMenu.vue'
 import BuildCachePanel from './components/BuildCachePanel.vue'
+import system from '@/api/system.js'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import ResourceBoard from '@/components/resource-workbench/ResourceBoard.vue'
 import ResourcePanel from '@/components/resource-workbench/ResourcePanel.vue'
+import ResourceSelectionCheckbox from '@/components/resource-workbench/ResourceSelectionCheckbox.vue'
 import ResourceContextPanel from '@/components/resource-workbench/ResourceContextPanel.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
 import ResourceRelationList from '@/components/resource-workbench/ResourceRelationList.vue'
 import { usePageAction } from '@/composables/usePageAction.js'
 import { upsertPullProgressDetail } from './pullProgress.js'
 import { matchesBooleanFilter } from '@/utils/resourceFilters.js'
-import { notifyBatchResult } from '@/utils/batchFeedback.js'
+import { notifyBatchResult, runBatchTasks, summarizeBatchResults } from '@/utils/batchFeedback.js'
+import FadingScrollText from '@/components/ui/FadingScrollText.vue'
 
 const dockerResources = useDockerResourcesStore()
-const { isRemoteEnvironment } = useEnvironmentContext()
+const { environmentId, isRemoteEnvironment } = useEnvironmentContext()
 const uiStore = useUiStore()
 const router = useRouter()
 
 // localStorage key for pull state persistence
 const PULL_STATE_KEY = 'tradis_pull_state'
+const pullStateKey = () => `${PULL_STATE_KEY}:${environmentId.value}`
+let pullGeneration = 0
+let pullCompletionTimer = null
 
 // 保存拉取状态到 localStorage
-function savePullState(state) {
-  localStorage.setItem(PULL_STATE_KEY, JSON.stringify({
+function savePullState(state, target = environmentId.value) {
+  localStorage.setItem(`${PULL_STATE_KEY}:${target}`, JSON.stringify({
     ...state,
     savedAt: Date.now()
   }))
@@ -686,12 +714,12 @@ function savePullState(state) {
 // 从 localStorage 加载拉取状态
 function loadPullState() {
   try {
-    const saved = localStorage.getItem(PULL_STATE_KEY)
+    const saved = localStorage.getItem(pullStateKey())
     if (!saved) return null
     const state = JSON.parse(saved)
     // 检查是否过期（超过 1 小时视为无效）
     if (state.savedAt && Date.now() - state.savedAt > 3600000) {
-      localStorage.removeItem(PULL_STATE_KEY)
+      localStorage.removeItem(pullStateKey())
       return null
     }
     return state
@@ -702,7 +730,7 @@ function loadPullState() {
 
 // 清除 localStorage 中的拉取状态
 function clearPullState() {
-  localStorage.removeItem(PULL_STATE_KEY)
+  localStorage.removeItem(pullStateKey())
 }
 
 // 发送浏览器通知
@@ -719,11 +747,12 @@ async function sendNotification(title, body) {
 }
 
 // 状态
+const manualRefreshing = ref(false)
 const loading = computed(() => {
   const resource = dockerResources.resources.images
-  return resource.loading || resource.refreshing
+  return resource.loading
 })
-const imagesBusy = computed(() => loading.value)
+const imagesBusy = computed(() => loading.value || manualRefreshing.value)
 const imagesList = computed(() => dockerResources.imageList)
 const containerList = computed(() => dockerResources.imageContainerList)
 
@@ -758,8 +787,8 @@ const searchQuery = ref('')
 const imageFilters = ref({ update: 'all', usage: 'all' })
 const updateFilterOptions = [
   { value: 'all', label: '全部' },
-  { value: 'yes', label: '可更新' },
-  { value: 'no', label: '不可更新' }
+  { value: 'yes', label: '有更新' },
+  { value: 'no', label: '无更新' }
 ]
 const usageFilterOptions = [
   { value: 'all', label: '全部' },
@@ -776,7 +805,7 @@ const imageTabOptions = computed(() => isRemoteEnvironment.value
 const cachePanel = ref(null)
 const cacheCount = computed(() => cachePanel.value?.buildCache?.length ?? 0)
 const cacheActiveCount = computed(() => cachePanel.value?.activeCount ?? 0)
-const cacheTotalSize = computed(() => formatBytes(cachePanel.value?.totalSize ?? 0))
+const cacheTotalSize = computed(() => cachePanel.value?.totalSize == null ? '未知' : formatBytes(cachePanel.value.totalSize))
 const { viewMode } = useViewMode('images_view_mode', 'table')
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -785,12 +814,12 @@ const pageSize = ref(20)
 const { sortState, handleSort, setSort, sortData, getSortIcon } = useSort('sort_images')
 const imageColumns = [
   { key: 'check', label: '', cellClass: 'cell-check', width: 40, minWidth: 36 },
-  { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 320, minWidth: 240, flex: true },
-  { key: 'status', label: '状态', sortable: true, width: 84, minWidth: 76 },
+  { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 270, minWidth: 200, flex: true },
   { key: 'update', label: '更新', sortable: true, width: 84, minWidth: 76 },
   { key: 'size', label: '大小', sortable: true, width: 82, minWidth: 72 },
-  { key: 'created', label: '创建时间', sortable: true, width: 112, minWidth: 96 },
-  { key: 'actions', label: '操作', cellClass: 'cell-actions-column', width: 190, minWidth: 164 }
+  { key: 'created', label: '创建', sortable: true, width: 112, minWidth: 96 },
+  { key: 'status', label: '状态', sortable: true, width: 84, minWidth: 76 },
+  { key: 'actions', label: '操作', cellClass: 'cell-actions-column', width: 190, minWidth: 138 }
 ]
 const imageSortableColumns = imageColumns.filter(column => column.sortable)
 const sortField = computed({
@@ -806,13 +835,51 @@ function toggleSortDirection() {
   )
 }
 const checkingUpdates = ref(false)
+let updateCheckGeneration = 0
+let updateStatusGeneration = 0
+let updateCheckController = null
+let updateStatusController = null
+let imagePageDisposed = false
+
+function isCurrentLocalUpdateCheck(generation) {
+  return !imagePageDisposed && generation === updateCheckGeneration &&
+    !isRemoteEnvironment.value && environmentId.value === 'local' && currentEnvironmentId() === 'local'
+}
+
+function invalidateUpdateCheck() {
+  updateCheckGeneration += 1
+  updateStatusGeneration += 1
+  updateCheckController?.abort()
+  updateStatusController?.abort()
+  updateCheckController = null
+  updateStatusController = null
+  checkingUpdates.value = false
+  updateStatusMap.value = {}
+}
 const showMoreMenu = ref(false)
 const toolbarMoreMenuAnchor = ref(null)
 const updating = ref(false)
 
-// 批量删除：仅表格视图提供勾选，勾选键为镜像 ID。
+// 表格与卡片共用批量删除勾选，勾选键为镜像 ID。
 const checkedImageIds = ref([])
 const batchWorking = ref(false)
+let batchGeneration = 0
+let activeBatchScope = null
+
+function isCurrentBatchScope(scope) {
+  return !imagePageDisposed && activeBatchScope === scope &&
+    scope.generation === batchGeneration && scope.environmentId === environmentId.value
+}
+
+function invalidateRemovalBatch() {
+  batchGeneration += 1
+  activeBatchScope?.controller.abort()
+  activeBatchScope = null
+  batchWorking.value = false
+  checkedImageIds.value = []
+}
+
+watch(environmentId, invalidateRemovalBatch, { flush: 'sync' })
 // 批量目标取当前过滤结果中被勾选的镜像，保证计数与用户可见范围一致。
 const checkedImages = computed(() =>
   filteredImages.value.filter(image => checkedImageIds.value.includes(image.Id))
@@ -850,12 +917,13 @@ function pruneCheckedImages() {
   if (next.length !== checkedImageIds.value.length) checkedImageIds.value = next
 }
 
-// 批量删除：确认后串行逐项按镜像 ID 调用单镜像删除接口（不带 force，多标签镜像会被后端拒绝），
+// 批量删除：确认后有界并发按镜像 ID 调用单镜像删除接口（不带 force，多标签镜像会被后端拒绝），
 // 逐条隔离失败并汇总；正在被容器使用的镜像由后端报错计入失败，前端不预检。
 async function batchRemoveImages() {
-  const targets = checkedImages.value
+  const targets = checkedImages.value.map(image => ({ Id: image.Id, name: getImageName(image) }))
   if (batchWorking.value || targets.length === 0) return
-  const environmentId = currentEnvironmentId()
+  const scope = { environmentId: environmentId.value, generation: batchGeneration, controller: new AbortController() }
+  activeBatchScope = scope
   batchWorking.value = true
   try {
     const confirmed = await uiStore.confirm({
@@ -864,22 +932,20 @@ async function batchRemoveImages() {
       message: `确定删除勾选的 ${targets.length} 个镜像吗？将逐条删除，单个失败后继续删除其余镜像；多标签镜像需先删除多余标签，否则会计入失败；正在被容器使用的镜像会删除失败并计入失败数。`,
       confirmText: '删除'
     })
-    if (!confirmed) return
-    let succeeded = 0
-    const failures = []
-    for (const image of targets) {
-      try {
-        await images.remove(image.Id, '', { environmentId })
-        succeeded += 1
-      } catch (error) {
-        failures.push({ name: getImageName(image), reason: error.message || '' })
-      }
-    }
+    if (!confirmed || !isCurrentBatchScope(scope)) return
+    const results = await runBatchTasks(targets,
+      image => images.remove(image.Id, '', { environmentId: scope.environmentId, signal: scope.controller.signal }),
+      { isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
     checkedImageIds.value = []
-    await fetchImages({ force: true })
-    notifyBatchResult(uiStore, { label: '批量删除', succeeded, failures })
+    await fetchImages({ force: true, environmentId: scope.environmentId, isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
+    notifyBatchResult(uiStore, { label: '批量删除', ...summarizeBatchResults(results, image => image.name) })
   } finally {
-    batchWorking.value = false
+    if (activeBatchScope === scope) {
+      activeBatchScope = null
+      batchWorking.value = false
+    }
   }
 }
 
@@ -962,6 +1028,7 @@ function handlePullPayload(data, eventTime = '') {
 }
 
 function completePullTask(status = 'success') {
+  const current = pullGeneration
   pullProgress.value.status = status === 'success' ? '拉取完成' : '拉取结束'
   pullProgress.value.progress = 100
 
@@ -985,7 +1052,9 @@ function completePullTask(status = 'success') {
       })
   }
 
-  setTimeout(() => {
+  clearTimeout(pullCompletionTimer)
+  pullCompletionTimer = setTimeout(() => {
+    if (current !== pullGeneration || imagePageDisposed) return
     showPullDialog.value = false
     pullProgress.value.show = false
     pullForm.value = { name: '', registry: '' }
@@ -1030,8 +1099,10 @@ function failPullTask(errorMsg) {
 
 function connectPullTaskEvents(taskId) {
   if (!taskId) return
+  pullGeneration++
+  clearTimeout(pullCompletionTimer)
   currentPullTaskId.value = String(taskId)
-  const url = images.getPullTaskEventsUrl(taskId)
+  const url = images.getPullTaskEventsUrl(taskId, environmentId.value)
 
   if (pullEventSource) {
     pullEventSource.close()
@@ -1044,8 +1115,11 @@ function connectPullTaskEvents(taskId) {
 // 单独提取 SSE 事件处理，便于复用
 function setupPullEventSourceHandlers() {
   if (!pullEventSource) return
+  const source = pullEventSource, current = pullGeneration
+  const active = () => !imagePageDisposed && current === pullGeneration && source === pullEventSource
 
   pullEventSource.onmessage = (event) => {
+    if (!active()) return
     let data = null
     try {
       const raw = String(event?.data || '').trim()
@@ -1085,6 +1159,7 @@ function setupPullEventSourceHandlers() {
   }
 
   pullEventSource.onerror = () => {
+    if (!active()) return
     if (pullProgress.value.show) {
       pullProgress.value.status = '连接中断，正在重连...'
     }
@@ -1105,6 +1180,9 @@ const showRemoveTagDialog = ref(false)
 const showUpdateTagDialog = ref(false)
 const settingsVisible = ref(false)
 const showDetailDialog = ref(false)
+let detailGeneration = 0
+watch(showDetailDialog, visible => { if (!visible) detailGeneration++ }, { flush: 'sync' })
+watch(environmentId, () => { detailGeneration++; showDetailDialog.value = false }, { flush: 'sync' })
 const detailLoading = ref(false)
 const imageDetail = ref(null)
 const imageHistory = ref([])
@@ -1202,7 +1280,8 @@ const imageRail = computed(() => {
   const list = imagesWithUpdateStatus.value
   const used = list.filter(image => inUseImageIds.value.has(image.Id)).length
   const updates = list.filter(image => image.hasUpdate).length
-  const totalSize = list.reduce((sum, image) => sum + Number(image.Size || 0), 0)
+  const totalSize = list.reduce((sum, image) => sum + Math.max(0, Number(image.Size) || 0), 0)
+  const hasUnknownSize = list.some(image => !Number.isFinite(Number(image.Size)) || Number(image.Size) < 0)
   return [
     {
       label: '镜像总数',
@@ -1219,15 +1298,15 @@ const imageRail = computed(() => {
       tone: 'success'
     },
     {
-      label: '可更新',
+      label: '更新',
       value: updates,
-      note: checkingUpdates.value ? '检测中' : '远端状态',
+      note: '远端镜像版本',
       icon: 'cloud-download',
       tone: updates > 0 ? 'warning' : 'muted'
     },
     {
       label: '总占用',
-      value: formatBytes(totalSize),
+      value: hasUnknownSize ? `${formatBytes(totalSize)} + 未知` : formatBytes(totalSize),
       note: activeTab.value === 'build-cache' ? '含缓存视图' : '本地镜像',
       icon: 'hard-drive',
       tone: 'info'
@@ -1329,18 +1408,11 @@ function getImageTagList(image) {
 }
 
 function formatTime(timestamp) {
-  if (!timestamp) return '-'
-  const date = new Date(timestamp * 1000)
-  const { date: d, time: t } = formatTimeTwoLines(date)
-  return `${d} ${t}`
+  return formatResourceTime(timestamp)
 }
 
 function formatTimeFromValue(value) {
-  if (!value) return '-'
-  const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value)
-  if (Number.isNaN(date.getTime())) return '-'
-  const { date: d, time: t } = formatTimeTwoLines(date)
-  return `${d} ${t}`
+  return formatResourceTime(value)
 }
 
 function shortImageId(id) {
@@ -1349,9 +1421,10 @@ function shortImageId(id) {
 }
 
 async function fetchImages(options = {}) {
+  const { isActive = () => true, ...requestOptions } = options
   try {
-    await dockerResources.loadImages(options)
-    pruneCheckedImages()
+    await dockerResources.loadImages(requestOptions)
+    if (isActive()) pruneCheckedImages()
   } catch (error) {
     console.error('获取镜像列表失败:', error)
   }
@@ -1359,15 +1432,29 @@ async function fetchImages(options = {}) {
 
 async function refreshImages() {
   if (imagesBusy.value) return
-  const requests = [fetchImages({ force: true })]
-  if (!isRemoteEnvironment.value) requests.push(fetchUpdateStatus())
-  await Promise.allSettled(requests)
+  manualRefreshing.value = true
+  try {
+    const requests = [fetchImages({ force: true })]
+    if (!isRemoteEnvironment.value) requests.push(fetchUpdateStatus())
+    await Promise.allSettled(requests)
+  } finally {
+    manualRefreshing.value = false
+  }
 }
 
 // 获取镜像更新状态
 async function fetchUpdateStatus() {
+  const generation = updateCheckGeneration
+  if (!isCurrentLocalUpdateCheck(generation)) return
+  updateStatusController?.abort()
+  const controller = new AbortController()
+  updateStatusController = controller
+  const readGeneration = ++updateStatusGeneration
+  const isCurrent = () => isCurrentLocalUpdateCheck(generation) &&
+    readGeneration === updateStatusGeneration && !controller.signal.aborted
   try {
-    const res = await images.getUpdateStatus()
+    const res = await images.getUpdateStatus({ environmentId: 'local', signal: controller.signal })
+    if (!isCurrent()) return
     const data = res || {}
     const updates = Array.isArray(data.updates) ? data.updates : []
     const map = {}
@@ -1378,7 +1465,9 @@ async function fetchUpdateStatus() {
     })
     updateStatusMap.value = map
   } catch (error) {
-    console.error('获取更新状态失败:', error)
+    // Keep existing update markers if the background status read fails.
+  } finally {
+    if (updateStatusController === controller) updateStatusController = null
   }
 }
 
@@ -1395,20 +1484,51 @@ function handleSearch() {
   currentPage.value = 1
 }
 
+async function notifyUpdateCheck(report, error = '') {
+  const failed = Boolean(error || report?.status === 'failed')
+  const partial = !failed && Boolean(report?.failedCount || report?.error)
+  const type = failed ? 'error' : partial ? 'warning' : 'info'
+  const summary = failed ? '镜像检测失败，请查看通知详情'
+    : partial ? (report.failedCount ? `镜像检测完成，${report.failedCount} 个失败，请查看通知详情` : '镜像检测未完成，请查看通知详情')
+    : report ? `镜像检测完成，发现 ${report.foundUpdates || 0} 个更新${report.skippedCount ? `，${report.skippedCount} 个跳过` : ''}` : '镜像检测已结束'
+  uiStore[type === 'error' ? 'toastError' : type === 'warning' ? 'toastWarning' : 'toastInfo'](summary)
+  const details = [summary, error || report?.error,
+    ...(report?.failures || []).map(item => `${item.repoTag}：${item.message}`)].filter(Boolean)
+  try {
+    const message = details.join('\n')
+    const saved = await system.addNotification({ type, category: 'system', eventType: 'image_update_check', message })
+    if (saved?.id) window.dispatchEvent(new CustomEvent('dockpier-notification', {
+      detail: { dbId: saved.id, type, category: 'system', message, createdAt: saved.created_at, read: false },
+    }))
+  } catch {
+    uiStore.toastWarning('检测结果通知未保存，请稍后重试。')
+  }
+}
+
 async function checkUpdates() {
+  if (checkingUpdates.value || !isCurrentLocalUpdateCheck(updateCheckGeneration)) return
+  // Supersede any older status read before starting the real forced retry.
+  updateStatusGeneration += 1
+  updateStatusController?.abort()
+  updateStatusController = null
+  const generation = ++updateCheckGeneration
+  const controller = new AbortController()
+  updateCheckController = controller
   checkingUpdates.value = true
   try {
-    const res = await images.checkUpdates({ force: true })
+    const res = await images.checkUpdates({ force: true }, { environmentId: 'local', signal: controller.signal })
+    if (!isCurrentLocalUpdateCheck(generation) || controller.signal.aborted) return
     const data = res || {}
-    const msg = `检测完成：远端错误 ${data.remoteErrors || 0}，跳过退避 ${data.skippedBackoff || 0}，跳过不可用 ${data.skippedUnavailable || 0}`
-    uiStore.toastInfo(msg)
+    const report = data.report
+    await notifyUpdateCheck(report)
+    if (!isCurrentLocalUpdateCheck(generation) || controller.signal.aborted) return
     await fetchUpdateStatus()
-    await fetchImages({ force: true })
   } catch (error) {
-    console.error('检测更新失败:', error)
-    uiStore.toastError('检测更新失败: ' + (error.message || '未知错误'))
+    if (!isCurrentLocalUpdateCheck(generation) || controller.signal.aborted) return
+    await notifyUpdateCheck(error.payload?.report, error.message || '未知错误')
   } finally {
-    checkingUpdates.value = false
+    if (isCurrentLocalUpdateCheck(generation)) checkingUpdates.value = false
+    if (updateCheckController === controller) updateCheckController = null
   }
 }
 
@@ -1437,6 +1557,7 @@ function openSettings() {
 
 // 开始拉取镜像（后台任务 + SSE）
 async function handlePullImage() {
+  const target = environmentId.value, current = pullGeneration
   if (!pullForm.value.name) {
     uiStore.toastWarning('请输入镜像名称')
     return
@@ -1463,30 +1584,33 @@ async function handlePullImage() {
   })
 
   try {
-    const res = await images.startPullTask({
+    const submitted = {
       name: pullForm.value.name,
       registry: pullForm.value.registry,
       cleanupOldImage: isUpdateMode.value
-    })
+    }
+    const res = await images.startPullTask(submitted, { environmentId: target })
     const taskId = res?.taskId
     if (!taskId) {
       throw new Error('未获取到任务ID')
     }
-    currentPullTaskId.value = String(taskId)
     savePullState({
-      taskId: currentPullTaskId.value,
-      name: pullForm.value.name,
-      registry: pullForm.value.registry,
-      isUpdate: isUpdateMode.value,
+      taskId: String(taskId),
+      name: submitted.name,
+      registry: submitted.registry,
+      isUpdate: submitted.cleanupOldImage,
       status: '任务已提交',
       progress: 0,
       details: []
-    })
+    }, target)
+    if (current !== pullGeneration || target !== environmentId.value || imagePageDisposed) return
+    currentPullTaskId.value = String(taskId)
+    pulling.value = false
     connectPullTaskEvents(currentPullTaskId.value)
   } catch (error) {
-    failPullTask(error.message || '任务提交失败')
+    if (current === pullGeneration && target === environmentId.value) failPullTask(error.message || '任务提交失败')
   } finally {
-    pulling.value = false
+    if (current === pullGeneration) pulling.value = false
   }
 }
 
@@ -1617,24 +1741,25 @@ async function importImage() {
 
 async function openImageDetail(image) {
   showDetailDialog.value = true
+  const current = ++detailGeneration, target = environmentId.value
   detailLoading.value = true
   imageDetail.value = null
   imageHistory.value = []
   try {
     const [detailResult, historyResult] = await Promise.allSettled([
-      images.detail(image.Id),
-			isRemoteEnvironment.value ? Promise.resolve({ history: [] }) : images.history(image.Id)
+      images.detail(image.Id, { environmentId: target }),
+			isRemoteEnvironment.value ? Promise.resolve({ history: [] }) : images.history(image.Id, { environmentId: target })
     ])
+    if (current !== detailGeneration || environmentId.value !== target || !showDetailDialog.value) return
     if (detailResult.status === 'rejected') throw detailResult.reason
     imageDetail.value = detailResult.value || null
     imageHistory.value = historyResult.status === 'fulfilled' && Array.isArray(historyResult.value?.history)
       ? historyResult.value.history
       : []
   } catch (error) {
-    console.error('获取镜像详情失败:', error)
-    uiStore.toastError('获取镜像详情失败: ' + (error.message || '未知错误'))
+    if (current === detailGeneration) uiStore.toastError('获取镜像详情失败，请重试')
   } finally {
-    detailLoading.value = false
+    if (current === detailGeneration) detailLoading.value = false
   }
 }
 
@@ -1710,30 +1835,41 @@ async function confirmRemoveTags() {
   }
 }
 
-async function saveTag() {
+function saveTag() {
+  return singleActions.run(environmentId.value + ":" + ("tag"), () => saveTagOnce())
+}
+
+async function saveTagOnce() {
+  const target = environmentId.value
+  const submitted = { ...tagForm.value }
   try {
     // 打新标签
     await images.tag({
-      id: tagForm.value.id,
-      repo: tagForm.value.repo,
-      tag: tagForm.value.tag
-    })
+      id: submitted.id,
+      repo: submitted.repo,
+      tag: submitted.tag
+    }, { environmentId: target })
     
     // 如果需要删除原标签
-    if (tagForm.value.removeOld && tagForm.value.oldRepoTag) {
-      await images.remove(tagForm.value.id, tagForm.value.oldRepoTag)
+    if (submitted.removeOld && submitted.oldRepoTag) {
+      await images.remove(submitted.id, submitted.oldRepoTag, { environmentId: target })
     }
-    
+    if (target !== environmentId.value || imagePageDisposed || tagForm.value.id !== submitted.id) return
     showTagDialog.value = false
     await fetchImages({ force: true })
   } catch (error) {
     console.error('修改标签失败:', error)
+    if (target !== environmentId.value || imagePageDisposed) return
     uiStore.toastError('修改标签失败: ' + (error.message || '未知错误'))
   }
 }
 
 // 删除镜像（多标签时选择删除）
-async function handleRemove(image) {
+function handleRemove(image) {
+  return singleActions.run(environmentId.value + ":" + (image.Id), () => handleRemoveOnce(image))
+}
+
+async function handleRemoveOnce(image) {
   const environmentId = currentEnvironmentId()
   if (inUseImageIds.value.has(image.Id)) {
     uiStore.toastWarning('该镜像正在使用中，无法删除')
@@ -1816,7 +1952,11 @@ async function applyUpdates() {
   }
 }
 
-async function pruneImages() {
+function pruneImages() {
+  return singleActions.run(environmentId.value + ":" + ("prune"), () => pruneImagesOnce())
+}
+
+async function pruneImagesOnce() {
   closeMoreMenu()
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -1869,10 +2009,21 @@ onMounted(() => {
   }
 })
 
-watch(isRemoteEnvironment, (remote) => {
+watch(environmentId, () => {
+  pullGeneration++
+  clearTimeout(pullCompletionTimer)
+  pullEventSource?.close()
+  pullEventSource = null
+  showPullDialog.value = false
+  pullProgress.value.show = false
+  currentPullTaskId.value = ''
+  pulling.value = false
+}, { flush: 'sync' })
+
+watch([environmentId, isRemoteEnvironment], ([, remote]) => {
+  invalidateUpdateCheck()
   if (remote) {
     activeTab.value = 'images'
-    updateStatusMap.value = {}
     return
   }
   fetchRegistries()
@@ -1880,6 +2031,11 @@ watch(isRemoteEnvironment, (remote) => {
 })
 
 onUnmounted(() => {
+  pullGeneration++; detailGeneration++
+  clearTimeout(pullCompletionTimer)
+  imagePageDisposed = true
+  invalidateRemovalBatch()
+  invalidateUpdateCheck()
   if (pullEventSource) {
     pullEventSource.close()
   }
@@ -1895,7 +2051,7 @@ onUnmounted(() => {
 }
 
 .batch-danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .content-scroll {
@@ -2003,7 +2159,7 @@ onUnmounted(() => {
   display: block;
   margin: 0 0 6px;
   color: var(--ops-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
 }
 
@@ -2032,14 +2188,14 @@ onUnmounted(() => {
 
 .detail-lines b {
   color: var(--ops-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
 }
 
 .detail-lines em {
   overflow: hidden;
   color: var(--ops-ink);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2077,7 +2233,7 @@ onUnmounted(() => {
 .hero-copy h1 {
   margin: 0;
   color: var(--ops-ink);
-  font-size: 1.55rem;
+  font-size: var(--text-page-size);
   line-height: 1.15;
   font-weight: 900;
   letter-spacing: 0;
@@ -2140,7 +2296,7 @@ onUnmounted(() => {
 .rail-copy span,
 .rail-card small {
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
 }
 
@@ -2225,8 +2381,8 @@ onUnmounted(() => {
 }
 
 .sort-direction-btn:hover {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .sort-direction-btn.is-placeholder {
@@ -2235,19 +2391,11 @@ onUnmounted(() => {
 }
 
 .images-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   flex: 0 0 auto;
   margin-bottom: 0;
-  padding: 4px;
-  border: 1px solid var(--ops-line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ops-panel) 82%, transparent);
 }
 
 .toolbar-tabs {
-  height: 38px;
   width: auto;
   max-width: none;
   margin: 0;
@@ -2290,12 +2438,12 @@ onUnmounted(() => {
 
 .tab-btn:hover {
   color: var(--ops-ink);
-  background: color-mix(in srgb, var(--ops-green) 10%, var(--ops-panel));
+  background: var(--bg-hover);
 }
 
 .tab-btn.active {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
+  color: var(--text-primary);
+  background: var(--bg-selected);
   font-weight: 800;
 }
 
@@ -2369,7 +2517,7 @@ onUnmounted(() => {
 }
 
 .dropdown-item.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .dropdown-item.danger:hover {
@@ -2478,18 +2626,17 @@ html.dark .data-table th {
 }
 
 .data-table tbody tr.selected td {
-  background: var(--ops-row-hover);
+  background: var(--bg-selected);
 }
 
 .data-table tbody tr.selected {
-  box-shadow: inset 4px 0 0 var(--ops-green);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
 .image-list-card :deep(.image-card.is-selected) {
-  border-color: color-mix(in srgb, var(--ops-green) 62%, var(--ops-line));
-  box-shadow:
-    inset 4px 0 0 var(--ops-green),
-    0 18px 42px color-mix(in srgb, var(--ops-green) 14%, transparent);
+  border-color: var(--border-default);
+  background: var(--bg-selected);
+  box-shadow: none;
 }
 
 .sort-icon {
@@ -2502,7 +2649,7 @@ html.dark .data-table th {
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .data-table td {
@@ -2552,54 +2699,46 @@ html.dark .data-table th {
 }
 
 .image-icon-small {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   flex-shrink: 0;
 }
 
 .image-name-line {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 7px;
   min-width: 0;
-  overflow: hidden;
   white-space: nowrap;
 }
 
 .image-name-line strong {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .image-inline-tags {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 4px;
-  flex: 0 1 auto;
+  flex: 0 1 50%;
   min-width: 0;
-  overflow: hidden;
+  max-width: 100%;
 }
 
 .image-inline-tag {
   flex: 0 0 auto;
-  max-width: 92px;
-  padding: 2px 6px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--color-primary-500) 30%, var(--border-subtle));
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--color-primary-500) 10%, var(--bg-elevated));
-  color: var(--color-primary-700);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.image-inline-tag.more {
-  max-width: none;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--text-secondary);
-  border-color: var(--border-subtle);
-  background: var(--bg-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 
 .cell-size {
@@ -2621,7 +2760,7 @@ html.dark .data-table th {
   align-items: center;
   gap: 6px;
   height: 100%;
-  min-width: 176px;
+  min-width: 0;
   white-space: nowrap;
 }
 
@@ -2647,7 +2786,7 @@ html.dark .data-table th {
 /* 运行 - 绿色 */
 .table-btn.success {
   background: var(--color-success-100);
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
 }
 
 .table-btn.success svg {
@@ -2656,7 +2795,7 @@ html.dark .data-table th {
 
 .table-btn.success:hover:not(:disabled) {
   background: var(--color-success-200);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 
 .table-btn.success:hover:not(:disabled) svg {
@@ -2666,7 +2805,7 @@ html.dark .data-table th {
 /* 更新 - 紫色 */
 .table-btn.update {
   background: var(--color-accent-100);
-  color: var(--color-accent-600);
+  color: var(--status-accent-fg);
 }
 
 .table-btn.update svg {
@@ -2675,7 +2814,7 @@ html.dark .data-table th {
 
 .table-btn.update:hover:not(:disabled) {
   background: var(--color-accent-200);
-  color: var(--color-accent-700);
+  color: var(--status-accent-fg);
 }
 
 .table-btn.update:hover:not(:disabled) svg {
@@ -2685,7 +2824,7 @@ html.dark .data-table th {
 /* 删除 - 粉红色 */
 .table-btn.danger {
   background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger svg {
@@ -2694,7 +2833,7 @@ html.dark .data-table th {
 
 .table-btn.danger:hover:not(:disabled) {
   background: var(--color-danger-200);
-  color: var(--color-danger-700);
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger:hover:not(:disabled) svg {
@@ -2848,6 +2987,10 @@ html.dark .data-table th {
 }
 
 .detail-tag {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 4px 8px;
   border-radius: 6px;
   background: var(--bg-tertiary);
@@ -2935,6 +3078,9 @@ html.dark .data-table th {
 }
 
 .tag-name {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.875rem;
   color: var(--text-primary);
@@ -2942,7 +3088,7 @@ html.dark .data-table th {
 }
 
 .tag-name.has-update {
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
   font-weight: 600;
 }
 
@@ -2951,7 +3097,7 @@ html.dark .data-table th {
   padding: 2px 8px;
   border-radius: 10px;
   background: var(--color-primary-50, rgba(59, 130, 246, 0.1));
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
   white-space: nowrap;
 }
 
@@ -2964,7 +3110,7 @@ html.dark .data-table th {
   border-radius: 8px;
   cursor: pointer;
   font-size: 0.875rem;
-  color: var(--color-danger-700);
+  color: var(--status-danger-fg);
 }
 
 .select-all-label input[type="checkbox"] {
@@ -3042,7 +3188,7 @@ html.dark .data-table th {
 }
 
 .upload-link {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   cursor: pointer;
 }
 
@@ -3074,7 +3220,7 @@ html.dark .data-table th {
 
 /* 按钮 */
 .btn {
-  height: 40px;
+  height: var(--control-height);
   padding: 0 18px;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -3085,23 +3231,25 @@ html.dark .data-table th {
 }
 
 .btn-default {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .btn-default:hover {
-  background: var(--border-default);
+  background: var(--action-secondary-hover);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+  background: var(--action-primary-hover);
 }
+
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
 
 .btn:disabled {
   opacity: 0.6;
@@ -3112,8 +3260,8 @@ html.dark .data-table th {
   display: inline-block;
   width: 14px;
   height: 14px;
-  border: 2px solid var(--white-30);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
   margin-right: 6px;
@@ -3148,7 +3296,7 @@ html.dark .data-table th {
 .progress-percent {
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
 }
 
 .progress-bar {
@@ -3170,7 +3318,7 @@ html.dark .data-table th {
   max-height: 164px;
   overflow-y: auto;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .progress-detail-head,
@@ -3190,7 +3338,7 @@ html.dark .data-table th {
   background: var(--bg-tertiary);
   border-bottom: 1px solid var(--border-subtle);
   font-family: var(--font-sans, Inter, sans-serif);
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   font-weight: 600;
 }
 
@@ -3215,7 +3363,7 @@ html.dark .data-table th {
 }
 
 .detail-id {
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
 }
 
 .detail-status {
@@ -3252,7 +3400,7 @@ html.dark .data-table th {
 .tb-btn-warning {
   background: transparent;
   border: 1px solid var(--color-warning-300);
-  color: var(--color-warning-600);
+  color: var(--status-warning-fg);
 }
 
 .tb-btn-warning:hover {
@@ -3260,16 +3408,17 @@ html.dark .data-table th {
 }
 
 .tb-btn-danger {
-  background: var(--color-danger-500);
-  color: #fff;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  color: var(--status-danger-fg);
 }
 
 .tb-btn-danger:hover {
-  background: var(--color-danger-600);
+  background: var(--status-danger-bg);
 }
 
 .detail-id {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   width: 60px;
   flex-shrink: 0;
 }
@@ -3297,10 +3446,8 @@ html.dark .data-table th {
   }
 }
 
-/* Compose/容器工作台基准覆盖 */
+/* 页面外框间距统一由 ResourceWorkbench 提供。 */
 .images-page {
-  padding: 22px 24px 0;
-  gap: 14px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -3322,7 +3469,7 @@ html.dark .data-table th {
 }
 
 .hero-copy h1 {
-  font-size: clamp(1.65rem, 1.75vw, 2.25rem);
+  font-size: var(--text-page-size);
   line-height: 1.12;
   font-weight: 800;
 }
@@ -3402,7 +3549,7 @@ html.dark .data-table th {
   border-bottom-color: var(--ops-line);
   background: color-mix(in srgb, var(--ops-bg) 88%, transparent);
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -3490,7 +3637,7 @@ html.dark .data-table th {
 
 .rail-copy span,
 .rail-card small {
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 /* 按可用内容宽度稳定分行，避免侧边栏展开时工具栏产生横向滚动。 */

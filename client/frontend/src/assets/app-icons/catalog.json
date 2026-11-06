@@ -1,0 +1,1029 @@
+{
+  "aliases": {
+    "actual": "actual-budget",
+    "adguardhome": "adguard-home",
+    "ansible-semaphore": "semaphore",
+    "aria2pro": "aria2",
+    "drawio": "draw-io",
+    "flowiseai": "flowise",
+    "frigatenvr": "frigate",
+    "hasty-paste": "hastypaste",
+    "homeassistant": "home-assistant",
+    "influxdb2": "influxdb",
+    "jellyseer": "jellyseerr",
+    "kasmworkspaces": "kasm-workspaces",
+    "media-server-plex": "plex",
+    "nodered": "node-red",
+    "pihole": "pi-hole",
+    "posteio": "poste",
+    "postgres": "postgresql",
+    "webcheck": "web-check"
+  },
+  "attribution": {
+    "file": "ATTRIBUTION.html",
+    "sha256": "47b3b84217093486a9413eb70aa3616fba64873fff12ac4c523ad1057458d8a2"
+  },
+  "icons": {
+    "activepieces": {
+      "file": "activepieces.svg",
+      "path": "svg/activepieces.svg",
+      "sha256": "9a3a61f2310013101c3ab938221e6cc05684be0a8a06a53602afee3d61b2918d",
+      "source": "dashboard"
+    },
+    "actual-budget": {
+      "file": "actual-budget.svg",
+      "path": "svg/actual-budget.svg",
+      "sha256": "6ec6621a8d0b69f622ff10d7f957a229f959d94d4bc8c5e3586aebe71c922407",
+      "source": "dashboard"
+    },
+    "adguard-home": {
+      "file": "adguard-home.svg",
+      "path": "svg/adguard-home.svg",
+      "sha256": "4a65b23ae16bf700f35139e2c10a5f731a32530f2db832abd5612be2523b1f9f",
+      "source": "dashboard"
+    },
+    "airsonic": {
+      "file": "airsonic.svg",
+      "path": "svg/airsonic.svg",
+      "sha256": "e762c4a2a4a2d15b5da224b4bcd3f5ad6f80ce89bf205a6dfa8cf4265e609937",
+      "source": "dashboard"
+    },
+    "apprise": {
+      "file": "apprise.svg",
+      "path": "svg/apprise.svg",
+      "sha256": "9d83dce88380647a76f92ca4436da2f4c27d6d899b1c97a926c93f442aa882f1",
+      "source": "selfhst"
+    },
+    "appwrite": {
+      "file": "appwrite.svg",
+      "path": "svg/appwrite.svg",
+      "sha256": "a6341dc77d8437ff5a252408df446e03d858844b2cd993763f4a23372b4c1e4d",
+      "source": "dashboard"
+    },
+    "arcane": {
+      "file": "arcane.svg",
+      "path": "svg/arcane.svg",
+      "sha256": "1aeedb73bb78c392d216f85db0bd77304c4ed457fe296398336a7cc6c0f424ca",
+      "source": "dashboard"
+    },
+    "aria2": {
+      "file": "aria2.svg",
+      "path": "svg/aria2.svg",
+      "sha256": "b0a5067bf11967dea33082ca5963ddc138a32ee174e79541076c0fbbe86fdcd4",
+      "source": "selfhst"
+    },
+    "audiobookshelf": {
+      "file": "audiobookshelf.svg",
+      "path": "svg/audiobookshelf.svg",
+      "sha256": "48a539c267b88e3898f8e127dacef04e6625a5e99f8d334c392a8aa65668a8e8",
+      "source": "dashboard"
+    },
+    "aurral": {
+      "file": "aurral.svg",
+      "path": "svg/aurral.svg",
+      "sha256": "ffa70fb0d834db380d7d82f6e8f0129a0359a610e0af7240425a8c1e6b7be570",
+      "source": "selfhst"
+    },
+    "authelia": {
+      "file": "authelia.svg",
+      "path": "svg/authelia.svg",
+      "sha256": "a6989382bc0a862524445cb4e347bd480bcc0405c1bcc5642e43b6b230000d51",
+      "source": "dashboard"
+    },
+    "authentik": {
+      "file": "authentik.svg",
+      "path": "svg/authentik.svg",
+      "sha256": "ccee0489803413294b901233fd6c41a317ad38332927cb1a8464c692543eaa7d",
+      "source": "dashboard"
+    },
+    "autobrr": {
+      "file": "autobrr.svg",
+      "path": "svg/autobrr.svg",
+      "sha256": "99d03561d1610161a29605886725f480e7703e52d5ab208a22f9617b83e92c41",
+      "source": "dashboard"
+    },
+    "baikal": {
+      "file": "baikal.svg",
+      "path": "svg/baikal.svg",
+      "sha256": "ba1b4da64fd7406344c5111c3690de59a2c26c51baa18c0827efed5be47c9cd7",
+      "source": "selfhst"
+    },
+    "baserow": {
+      "file": "baserow.svg",
+      "path": "svg/baserow.svg",
+      "sha256": "55457ff82cbe405f893acd13511915847cda7ad332e190a419b9e3c3c639040f",
+      "source": "dashboard"
+    },
+    "bazarr": {
+      "file": "bazarr.svg",
+      "path": "svg/bazarr.svg",
+      "sha256": "b42777ee622ddf85ace15dbe9a70d471a2ca364e745c73ea467da3a0a7586162",
+      "source": "dashboard"
+    },
+    "blinko": {
+      "file": "blinko.svg",
+      "path": "svg/blinko.svg",
+      "sha256": "47ad8aaf424bb3f844e122ba81bc7e9ca660e1a75e3c6e99d1d57c2559c5de45",
+      "source": "selfhst"
+    },
+    "budibase": {
+      "file": "budibase.svg",
+      "path": "svg/budibase.svg",
+      "sha256": "95de8eda20a1f2de466d6f3e99dd6a77da533aa96c3bbf28f57438843ee076a1",
+      "source": "dashboard"
+    },
+    "caddy": {
+      "file": "caddy.svg",
+      "path": "svg/caddy.svg",
+      "sha256": "c59f2d66b5c4038625a38b19e9d27de63d639dc80e56865ff8f92d7d4da3941f",
+      "source": "dashboard"
+    },
+    "calibre-web": {
+      "file": "calibre-web.svg",
+      "path": "svg/calibre-web.svg",
+      "sha256": "55efda1bd6ea1d326444ce78f66abe29ef73ec0029ebcc669ec9277afc9abe6c",
+      "source": "dashboard"
+    },
+    "castopod": {
+      "file": "castopod.svg",
+      "path": "svg/castopod.svg",
+      "sha256": "c3a5554ee013fedebb5eca4cc8736f0cbfd8a9fa1131b4a657ed43242b656846",
+      "source": "dashboard"
+    },
+    "checkcle": {
+      "file": "checkcle.svg",
+      "path": "svg/checkcle.svg",
+      "sha256": "ffc9e690a89ce692359342184feddc996809e89e6205fa31a7235b21f9f3329c",
+      "source": "selfhst"
+    },
+    "checkmate": {
+      "file": "checkmate.svg",
+      "path": "svg/checkmate.svg",
+      "sha256": "b124ec766481374f126074cbbd3746637be5206b76a4dadd372194d979aee7b4",
+      "source": "dashboard"
+    },
+    "chibisafe": {
+      "file": "chibisafe.svg",
+      "path": "svg/chibisafe.svg",
+      "sha256": "b827860da8c5afc6387c5c5d1d4b368485c86cfcf0a6545868a5dbc09bf3daae",
+      "source": "dashboard"
+    },
+    "codex": {
+      "file": "codex.svg",
+      "path": "svg/codex.svg",
+      "sha256": "6c5ce3d5a8763408a8daaf396fbd9c5ef8219c87b7a20d3f0b3b240aa2e500f1",
+      "source": "dashboard"
+    },
+    "cross-seed": {
+      "file": "cross-seed.svg",
+      "path": "svg/cross-seed.svg",
+      "sha256": "256398b7b1b3220086d225188d455580c8e8a0cb4219d68782908d1a09a67146",
+      "source": "selfhst"
+    },
+    "dawarich": {
+      "file": "dawarich.svg",
+      "path": "svg/dawarich.svg",
+      "sha256": "16575c2c68fc06839cc5ef45eebe9a972c5b33a91fa6213406356ca87a309d43",
+      "source": "dashboard"
+    },
+    "deluge": {
+      "file": "deluge.svg",
+      "path": "svg/deluge.svg",
+      "sha256": "085a9f9b428c05b723e4efe8f5e17ca427ba8f9e51d6805c604c03fa5bce418a",
+      "source": "dashboard"
+    },
+    "diskover": {
+      "file": "diskover.svg",
+      "path": "svg/diskover.svg",
+      "sha256": "510406f7dbeddc4a2b3bfc0aafc2e4c7eadd1437bae8bfb807468c3bdd51dfbd",
+      "source": "selfhst"
+    },
+    "docker": {
+      "file": "docker.svg",
+      "path": "svg/docker.svg",
+      "sha256": "7de45e1ea203da32a040c257f47cd39a5711b3a200d27ec72dbccbc5efb1590b",
+      "source": "dashboard"
+    },
+    "dokemon": {
+      "file": "dokemon.svg",
+      "path": "svg/dokemon.svg",
+      "sha256": "57dbd066afae18eb1a84d3e0c5e99dc837c42c9e66e0495344e5c7042c6fdcba",
+      "source": "dashboard"
+    },
+    "dozzle": {
+      "file": "dozzle.svg",
+      "path": "svg/dozzle.svg",
+      "sha256": "38f3d9f172676099bb86b600057dc255240b4cbbbc55896291950bcf4d85647f",
+      "source": "dashboard"
+    },
+    "draw-io": {
+      "file": "draw-io.svg",
+      "path": "svg/draw-io.svg",
+      "sha256": "ab7e219b66036aa5e065c300dd87ebf2d5e0f18801906055aee326a1fcddf880",
+      "source": "dashboard"
+    },
+    "emby": {
+      "file": "emby.svg",
+      "path": "svg/emby.svg",
+      "sha256": "9f449dcbb77831d962953203e699b69cb5a5636c9803b2e8e1437f6224740a19",
+      "source": "dashboard"
+    },
+    "excalidraw": {
+      "file": "excalidraw.svg",
+      "path": "svg/excalidraw.svg",
+      "sha256": "960337c9eef3189cc68216e9b70b2ffbbec13b9e989ccf638ea130bdf166eaa1",
+      "source": "dashboard"
+    },
+    "fenrus": {
+      "file": "fenrus.svg",
+      "path": "svg/fenrus.svg",
+      "sha256": "8889a022942c5495169df91d24223284f2d67437470d309be9c98d187165859e",
+      "source": "dashboard"
+    },
+    "ferdium": {
+      "file": "ferdium.svg",
+      "path": "svg/ferdium.svg",
+      "sha256": "132fae74c76baefff7025a22143049dfa80cae7b716396d91fc81059da11234c",
+      "source": "dashboard"
+    },
+    "filebrowser": {
+      "file": "filebrowser.svg",
+      "path": "svg/filebrowser.svg",
+      "sha256": "9d945ef0e894fe8e907c23ade4d2912ec3c8b738fc4c0f53c3f6a9126715493e",
+      "source": "dashboard"
+    },
+    "filegator": {
+      "file": "filegator.svg",
+      "path": "svg/filegator.svg",
+      "sha256": "282940d69790c91de5135e0d4997bdb99fdbebbf569f0bfa2ad04bbdd67838f1",
+      "source": "dashboard"
+    },
+    "filepizza": {
+      "file": "filepizza.svg",
+      "path": "svg/filepizza.svg",
+      "sha256": "1d748572465ca49b27e7ab8b0fd9b3599e27da51d2ec0e96d48509f1a441bdf3",
+      "source": "selfhst"
+    },
+    "filestash": {
+      "file": "filestash.svg",
+      "path": "svg/filestash.svg",
+      "sha256": "0f56d5ab4ac93ce52cd410dfa3951d98f07a2ac46bd676ce37b64d73f985d85c",
+      "source": "dashboard"
+    },
+    "firefox": {
+      "file": "firefox.svg",
+      "path": "svg/firefox.svg",
+      "sha256": "c45a7698dbf9a72a89c20f7c00d2863684a64ba660a42c5513c200d01a780647",
+      "source": "dashboard"
+    },
+    "fireshare": {
+      "file": "fireshare.svg",
+      "path": "svg/fireshare.svg",
+      "sha256": "cf800db42ff1e1a87bd46e2a454c04a356bb620859edac9b14f33cec9de8f33d",
+      "source": "selfhst"
+    },
+    "flood": {
+      "file": "flood.svg",
+      "path": "svg/flood.svg",
+      "sha256": "410226cefae3326f22418688248fd3b7458ce5861a6b68fc4c291308d11c3305",
+      "source": "dashboard"
+    },
+    "flowise": {
+      "file": "flowise.svg",
+      "path": "svg/flowise.svg",
+      "sha256": "daf930f87a573ce11d2b938d1025a46b59e027955ba1a7ef6d3fb61034b51593",
+      "source": "selfhst"
+    },
+    "forgejo": {
+      "file": "forgejo.svg",
+      "path": "svg/forgejo.svg",
+      "sha256": "ac5a9b943ffa2b0b305a4ea21dd8b7564c8a8ecc08d2e3d61274f7e61973e7a5",
+      "source": "dashboard"
+    },
+    "freescout": {
+      "file": "freescout.svg",
+      "path": "svg/freescout.svg",
+      "sha256": "29f9306216410f516c96b3b658ac3d12a720a8acb5f8062b8e95ccd8818c2cf1",
+      "source": "selfhst"
+    },
+    "freshrss": {
+      "file": "freshrss.svg",
+      "path": "svg/freshrss.svg",
+      "sha256": "c9fed1ab6f9e271538e041ff3f70117bf01cec9c162239534fb6a7b6bfa1c2b5",
+      "source": "dashboard"
+    },
+    "frigate": {
+      "file": "frigate.svg",
+      "path": "svg/frigate.svg",
+      "sha256": "2c1176a6af586e7bd149fb318c226dc863033bf188d079f6aa823cbffcd74c93",
+      "source": "dashboard"
+    },
+    "funkwhale": {
+      "file": "funkwhale.svg",
+      "path": "svg/funkwhale.svg",
+      "sha256": "9dea3b6f9f90a5dba8a2c58051ef6d3209d75497063bb26703d6289571c71ccf",
+      "source": "dashboard"
+    },
+    "gathio": {
+      "file": "gathio.svg",
+      "path": "svg/gathio.svg",
+      "sha256": "96ee4cd3f5f2dfcd46a8329783edf4fd1df5192ae3d981dfdc65164223147253",
+      "source": "selfhst"
+    },
+    "ghostfolio": {
+      "file": "ghostfolio.svg",
+      "path": "svg/ghostfolio.svg",
+      "sha256": "9d48139ef4232c0e779d1f666214ba1fb298afc9c64814af05e7b5ba6a133175",
+      "source": "dashboard"
+    },
+    "gitea": {
+      "file": "gitea.svg",
+      "path": "svg/gitea.svg",
+      "sha256": "6e2da0b8fbd4e0eec778714f5009361eb0a339967e06d265f3d7d0d50418d7c7",
+      "source": "dashboard"
+    },
+    "gitlab": {
+      "file": "gitlab.svg",
+      "path": "svg/gitlab.svg",
+      "sha256": "f7142d76fac3c23b08ae67b9994a06fa7df9e776781df6b5fb1ba030f9a12111",
+      "source": "dashboard"
+    },
+    "glances": {
+      "file": "glances.svg",
+      "path": "svg/glances.svg",
+      "sha256": "b1f77398ac60e29283a42d9efffa8fbc6b6f5c54f6dc42fbf0270693d7a18510",
+      "source": "dashboard"
+    },
+    "grafana": {
+      "file": "grafana.svg",
+      "path": "svg/grafana.svg",
+      "sha256": "8f32897073ee93594ab2339482ef21ca3767044055da89e2baf9066d25592df7",
+      "source": "dashboard"
+    },
+    "grocy": {
+      "file": "grocy.svg",
+      "path": "svg/grocy.svg",
+      "sha256": "484933626c768b157b1656fd90c216002369354deb15bb7d05e5fef0053728af",
+      "source": "dashboard"
+    },
+    "hastypaste": {
+      "file": "hastypaste.svg",
+      "path": "svg/hastypaste.svg",
+      "sha256": "4bcfee7e239ae7c79e5989d44735177a7dbc35e97ad6d786cf7569f7bcec7728",
+      "source": "dashboard"
+    },
+    "hauk": {
+      "file": "hauk.svg",
+      "path": "svg/hauk.svg",
+      "sha256": "fe487053b37cf1686f9e1c82ea1290182b9b005340e741bf38e57d175faacc26",
+      "source": "selfhst"
+    },
+    "hoarder": {
+      "file": "hoarder.svg",
+      "path": "svg/hoarder.svg",
+      "sha256": "f28df924376cd9fa63eb4b98b92351af25a739d75f0245d0d07885387f83fd92",
+      "source": "dashboard"
+    },
+    "homarr": {
+      "file": "homarr.svg",
+      "path": "svg/homarr.svg",
+      "sha256": "8de597a0eb1cf186a0bc2f274ea4f15055bd25dadceabb81e0ab1b08cfabc73a",
+      "source": "dashboard"
+    },
+    "home-assistant": {
+      "file": "home-assistant.svg",
+      "path": "svg/home-assistant.svg",
+      "sha256": "146b366b8c09502742025c4bca4e029e8e4a1b277db837d59a23b93940ebe0e0",
+      "source": "dashboard"
+    },
+    "homebridge": {
+      "file": "homebridge.svg",
+      "path": "svg/homebridge.svg",
+      "sha256": "02c1067e36b059869ea2f19a9bfdea5c4e03731c7f1f9a1701a01848ff94cb62",
+      "source": "dashboard"
+    },
+    "homepage": {
+      "file": "homepage.svg",
+      "path": "svg/homepage.svg",
+      "sha256": "71f408db7c4da52c670895cd3173f4ba3ab554a091a2616324becf7dd05a7c5d",
+      "source": "selfhst"
+    },
+    "immich": {
+      "file": "immich.svg",
+      "path": "svg/immich.svg",
+      "sha256": "a5d4a43899e63ffc7e97246034f7f63cdfdc410aa803c5713d545290601c4d89",
+      "source": "dashboard"
+    },
+    "influxdb": {
+      "file": "influxdb.svg",
+      "path": "svg/influxdb.svg",
+      "sha256": "22489cee4b8d9289dc86865f8394d8479f18c97ea5c3956cf52ab274ec3eca5f",
+      "source": "dashboard"
+    },
+    "invidious": {
+      "file": "invidious.svg",
+      "path": "svg/invidious.svg",
+      "sha256": "0bc40ab9bc5c43f39b791fd261e5773eff114ee461c79399e8edc0d68d0969e9",
+      "source": "dashboard"
+    },
+    "invoice-ninja": {
+      "file": "invoice-ninja.svg",
+      "path": "svg/invoice-ninja.svg",
+      "sha256": "e91b51af21ef1f80e0b61ca7a6acb7bea84ac3ea221a06d5d2e76c282412eae5",
+      "source": "dashboard"
+    },
+    "jellyfin": {
+      "file": "jellyfin.svg",
+      "path": "svg/jellyfin.svg",
+      "sha256": "7f53cf083dbb3119ec8c5acbd8049c5033227617e461540f70591ac109124306",
+      "source": "dashboard"
+    },
+    "jellyseerr": {
+      "file": "jellyseerr.svg",
+      "path": "svg/jellyseerr.svg",
+      "sha256": "536b303e73d5e67d52af58583357acd80cc65050d5114ad2fbf5f38414ee1c3a",
+      "source": "dashboard"
+    },
+    "jump": {
+      "file": "jump.svg",
+      "path": "svg/jump.svg",
+      "sha256": "4e69838733ddaad24d5dab4995ddd0b0e2857325275bf1bb5d234ae3caca28ec",
+      "source": "selfhst"
+    },
+    "kapowarr": {
+      "file": "kapowarr.svg",
+      "path": "svg/kapowarr.svg",
+      "sha256": "f8ff723f3a44870b2ff03c12b05acd2ad6a4bcbe395eeeff02fd579b5b5f2b84",
+      "source": "dashboard"
+    },
+    "kasm-workspaces": {
+      "file": "kasm-workspaces.svg",
+      "path": "svg/kasm-workspaces.svg",
+      "sha256": "37988c5b9008cfe17886dfc897f46cc42c1f3cdb64eb63ff205baffec016031b",
+      "source": "dashboard"
+    },
+    "kavita": {
+      "file": "kavita.svg",
+      "path": "svg/kavita.svg",
+      "sha256": "f03ab7420b8b36ad6b43e88723f794d76c411f728fb020fbeee470f6e1e7696b",
+      "source": "dashboard"
+    },
+    "kestra": {
+      "file": "kestra.svg",
+      "path": "svg/kestra.svg",
+      "sha256": "21e4f9da9dbd7645a991ae1dd6759a4ad91cc9b777b8d3f4711c8f06cf4d111c",
+      "source": "dashboard"
+    },
+    "koillection": {
+      "file": "koillection.svg",
+      "path": "svg/koillection.svg",
+      "sha256": "26e87c682b4b881f908cab0547da25081e92a6ca3d82bbd5888cbaa5c71b97d9",
+      "source": "dashboard"
+    },
+    "leantime": {
+      "file": "leantime.svg",
+      "path": "svg/leantime.svg",
+      "sha256": "fee7395e59a39c9b0391a0d68cf6a815c0a7353dd09f3853d49a6034d887922b",
+      "source": "dashboard"
+    },
+    "lidarr": {
+      "file": "lidarr.svg",
+      "path": "svg/lidarr.svg",
+      "sha256": "2f55f69450a0ca03621e87550e81ec0f6798c4a578b54e4b988a9a7234a83647",
+      "source": "dashboard"
+    },
+    "linkstack": {
+      "file": "linkstack.svg",
+      "path": "svg/linkstack.svg",
+      "sha256": "a4f0607affbd5d28fcb61910206ad25119627ad35109fb0a8f8d5d1a1fd8aecb",
+      "source": "dashboard"
+    },
+    "littlelink": {
+      "file": "littlelink.svg",
+      "path": "svg/littlelink.svg",
+      "sha256": "e2c555a96da71fc6e5f9c30940539ab7f7b68b7afe497b45692256692281fa87",
+      "source": "selfhst"
+    },
+    "lunalytics": {
+      "file": "lunalytics.svg",
+      "path": "svg/lunalytics.svg",
+      "sha256": "ad7bbf55ff7fd0e3397e80eb9567f422c005c371ea9b2db006ee21bac8db947a",
+      "source": "dashboard"
+    },
+    "mariadb": {
+      "file": "mariadb.svg",
+      "path": "svg/mariadb.svg",
+      "sha256": "d576b0a2d83f4035b0e8d02b6534c996ac43f768745e95acd768ab17f8f772dc",
+      "source": "dashboard"
+    },
+    "marreta": {
+      "file": "marreta.svg",
+      "path": "svg/marreta.svg",
+      "sha256": "ac665c7c514379837013fa3a2a887bca0c859b3a0a274b56c0af108282fd5918",
+      "source": "selfhst"
+    },
+    "mastodon": {
+      "file": "mastodon.svg",
+      "path": "svg/mastodon.svg",
+      "sha256": "c5d0bbb046587569e575ebda4ae9f32da308f6ecfebe0b84ed0c615b974bc969",
+      "source": "dashboard"
+    },
+    "matomo": {
+      "file": "matomo.svg",
+      "path": "svg/matomo.svg",
+      "sha256": "dbb363564a93c2b829185fd2a78d9ce53547477f091a2ccae6bdb7efbc320872",
+      "source": "selfhst"
+    },
+    "mautic": {
+      "file": "mautic.svg",
+      "path": "svg/mautic.svg",
+      "sha256": "b5bb074e6188e8c1bee5542083ca75858933e6fd5c3b5e40b79c10548420db98",
+      "source": "dashboard"
+    },
+    "mealie": {
+      "file": "mealie.svg",
+      "path": "svg/mealie.svg",
+      "sha256": "1c151eab85047a0d71f128606614419126af5c10e5ac09112cdc1033b61a833f",
+      "source": "dashboard"
+    },
+    "medama": {
+      "file": "medama.svg",
+      "path": "svg/medama.svg",
+      "sha256": "2183f377bd2980d7a876f598c8050abacfc298dc8bfddadd3e916a77acc154af",
+      "source": "dashboard"
+    },
+    "meilisearch": {
+      "file": "meilisearch.svg",
+      "path": "svg/meilisearch.svg",
+      "sha256": "f08d5015112ceb7bf5997e6e9ccc7f7cb00fb918f2145950df59ba0d43b4339e",
+      "source": "dashboard"
+    },
+    "miniflux": {
+      "file": "miniflux.svg",
+      "path": "svg/miniflux.svg",
+      "sha256": "132032458a533a14451d8c3a108a2fc98305e804fc4ec721831be8677bd0a8b5",
+      "source": "dashboard"
+    },
+    "minio": {
+      "file": "minio.svg",
+      "path": "svg/minio.svg",
+      "sha256": "775c27a9dcbee9f2bd12409a78376c2600612e9c3bea5822ef51e82c8b363c27",
+      "source": "dashboard"
+    },
+    "monica": {
+      "file": "monica.svg",
+      "path": "svg/monica.svg",
+      "sha256": "2c3ad3c583a1aeabf7d20bca311d2ad4be72aa9a26ee4681cec2ef0773e63559",
+      "source": "dashboard"
+    },
+    "moodle": {
+      "file": "moodle.svg",
+      "path": "svg/moodle.svg",
+      "sha256": "6d8502c882d30238fc650fc556b0e0e5f555002744d42bf818ded70f1872a7b1",
+      "source": "dashboard"
+    },
+    "mysql": {
+      "file": "mysql.svg",
+      "path": "svg/mysql.svg",
+      "sha256": "0ea79a37711ab5450b20e99800366cd224f6abd5715af07e1bf97914d45a85d5",
+      "source": "dashboard"
+    },
+    "navidrome": {
+      "file": "navidrome.svg",
+      "path": "svg/navidrome.svg",
+      "sha256": "4eea47acd23bd08911948c674d961a397e31996a54d7de7e09b4a7067f0e4b71",
+      "source": "selfhst"
+    },
+    "neko": {
+      "file": "neko.svg",
+      "path": "svg/neko.svg",
+      "sha256": "fcad699878d8ce719a05f45685fdc58c087da5bcc9a0e92e9014f76b89598c56",
+      "source": "dashboard"
+    },
+    "netalertx": {
+      "file": "netalertx.svg",
+      "path": "svg/netalertx.svg",
+      "sha256": "c7d26e3905b5f9f08d6766d0ed706e46ef7f0d318ea648821c9297380f5fdc34",
+      "source": "dashboard"
+    },
+    "nextcloud": {
+      "file": "nextcloud.svg",
+      "path": "svg/nextcloud.svg",
+      "sha256": "892404c0c7c74cb22d6c728e967fcf5cb680f7d343db1cdfef92186d44cce6d3",
+      "source": "dashboard"
+    },
+    "nexterm": {
+      "file": "nexterm.svg",
+      "path": "svg/nexterm.svg",
+      "sha256": "cc15bb1414d93e017670deae205d98f1efd95481d1095332ce0bf3f107fd5885",
+      "source": "dashboard"
+    },
+    "nginx-proxy-manager": {
+      "file": "nginx-proxy-manager.svg",
+      "path": "svg/nginx-proxy-manager.svg",
+      "sha256": "9add6f0b65996f8f1698f926e3df9f7f9ae01bae9a2e9588954366f36ec9f1da",
+      "source": "dashboard"
+    },
+    "nocodb": {
+      "file": "nocodb.svg",
+      "path": "svg/nocodb.svg",
+      "sha256": "af5cdd2a8c36ce0afdd3f2954e34d4a95ab0657b6fbd0068e40afddaccaaeb4f",
+      "source": "dashboard"
+    },
+    "node-red": {
+      "file": "node-red.svg",
+      "path": "svg/node-red.svg",
+      "sha256": "6df09ee45c3a7c47cb249d9779b9d6dfa7372ed7b80b4d3d9cfcdcc27dd3ea96",
+      "source": "dashboard"
+    },
+    "notifiarr": {
+      "file": "notifiarr.svg",
+      "path": "svg/notifiarr.svg",
+      "sha256": "aacc0e20cb663d5373b58dcecfed67fe050eb9b252beb374e2b12f463353f4ec",
+      "source": "dashboard"
+    },
+    "npm": {
+      "file": "npm.svg",
+      "path": "svg/npm.svg",
+      "sha256": "ee8d7b405c0ac7a20f2cca12ede7820d9f3f494baa1764a33986b9295d962e3b",
+      "source": "dashboard"
+    },
+    "nzbget": {
+      "file": "nzbget.svg",
+      "path": "svg/nzbget.svg",
+      "sha256": "c9ab9e58b870efba9d8da5d22d91149183af8094e0a4889a7e7f5384fe018983",
+      "source": "dashboard"
+    },
+    "ollama": {
+      "file": "ollama.svg",
+      "path": "svg/ollama.svg",
+      "sha256": "c2a14336a00c943cbbe1739d4a9d4146b0606c342fd6876defb6e35f918095bf",
+      "source": "dashboard"
+    },
+    "ombi": {
+      "file": "ombi.svg",
+      "path": "svg/ombi.svg",
+      "sha256": "0a4b7c4a3b08a01d2a5f9896bd9c8a8f8df6b8e395bf638f9727c2c3b9756331",
+      "source": "dashboard"
+    },
+    "open-webui": {
+      "file": "open-webui.svg",
+      "path": "svg/open-webui.svg",
+      "sha256": "54717f2b0d403a6a559c87622d23dfd3cff3538e910ea3dbd8ffbf015aa3ff89",
+      "source": "dashboard"
+    },
+    "openmediavault": {
+      "file": "openmediavault.svg",
+      "path": "svg/openmediavault.svg",
+      "sha256": "4ebd3bc15c31b54276b55aed49b8be3c96c350e2ac240fedebd12a891e84444b",
+      "source": "dashboard"
+    },
+    "opnform": {
+      "file": "opnform.svg",
+      "path": "svg/opnform.svg",
+      "sha256": "da3abd3ba2a321786c4c47a704ef467e99166874047e398471ab1c0015056741",
+      "source": "dashboard"
+    },
+    "overseerr": {
+      "file": "overseerr.svg",
+      "path": "svg/overseerr.svg",
+      "sha256": "73238e3aba8dce63e4ef0fcf37c59759b25155cc36a9adc38e507f4e66bc22fb",
+      "source": "dashboard"
+    },
+    "owncloud": {
+      "file": "owncloud.svg",
+      "path": "svg/owncloud.svg",
+      "sha256": "89cea673abf2ee62daf7d229ea055222ae63b988d3e0bd5ab140f25873d8262f",
+      "source": "dashboard"
+    },
+    "paperless-ngx": {
+      "file": "paperless-ngx.svg",
+      "path": "svg/paperless-ngx.svg",
+      "sha256": "ac3f690b151bdf14e16bebea52721178b37ff6198660a1258ec9445eafb2b8d0",
+      "source": "dashboard"
+    },
+    "photoprism": {
+      "file": "photoprism.svg",
+      "path": "svg/photoprism.svg",
+      "sha256": "71a0103298dcef3ce8ca27c2d3375bd80804f7962efe74848205944bdcc5f001",
+      "source": "dashboard"
+    },
+    "pi-hole": {
+      "file": "pi-hole.svg",
+      "path": "svg/pi-hole.svg",
+      "sha256": "44944e34a721797c3271cfc6b15dff81cd6fbbf66c7c96da53a34ed39be06ea5",
+      "source": "dashboard"
+    },
+    "pingvin": {
+      "file": "pingvin.svg",
+      "path": "svg/pingvin.svg",
+      "sha256": "3acdf8f19373cb4c4921988732a47f78b25c5da8bba570e6adde6db64cf976de",
+      "source": "dashboard"
+    },
+    "plex": {
+      "file": "plex.svg",
+      "path": "svg/plex.svg",
+      "sha256": "ae6e754dc2644c7ad6b41853cdac75812ccaeed4c2f08fcd88d81e2f3ec01dba",
+      "source": "dashboard"
+    },
+    "portainer": {
+      "file": "portainer.svg",
+      "path": "svg/portainer.svg",
+      "sha256": "5d1e07021683d15ea67225c60975729f4ee0ed380f3a0fb21ffb2ad00eb6e85b",
+      "source": "dashboard"
+    },
+    "poste": {
+      "file": "poste.svg",
+      "path": "svg/poste.svg",
+      "sha256": "15e0f9025b625bd43be074a9c08b6ea7a1c2d06b7f25e1b8f7d7978485fbf685",
+      "source": "dashboard"
+    },
+    "postgresql": {
+      "file": "postgresql.svg",
+      "path": "svg/postgresql.svg",
+      "sha256": "15392b515335ffd08a5a58cb9ed697772b4cf17f4a6af216900f2c774a951da2",
+      "source": "dashboard"
+    },
+    "postiz": {
+      "file": "postiz.svg",
+      "path": "svg/postiz.svg",
+      "sha256": "57123c87abbcf7159eaba923b4bd3e17ad33859fcb2e138cd2e6984c84715327",
+      "source": "dashboard"
+    },
+    "priceghost": {
+      "file": "priceghost.svg",
+      "path": "svg/priceghost.svg",
+      "sha256": "439c7ee5eac2d9161f2fb4565068464ad90f37e3f88e879adb0533ed6242880e",
+      "source": "selfhst"
+    },
+    "prometheus": {
+      "file": "prometheus.svg",
+      "path": "svg/prometheus.svg",
+      "sha256": "b8718698ad8afa9ea526a6081f1077f61d974a66b067005469665cfaf88162a6",
+      "source": "dashboard"
+    },
+    "prowlarr": {
+      "file": "prowlarr.svg",
+      "path": "svg/prowlarr.svg",
+      "sha256": "cd7736bcef6550ad853e59d4d7205f96e9db8ae44be957ca5b7eae7046f5bc67",
+      "source": "dashboard"
+    },
+    "qbittorrent": {
+      "file": "qbittorrent.svg",
+      "path": "svg/qbittorrent.svg",
+      "sha256": "dc6a5e20879ad37b6e9367ccc9143fdf90351f40eb08c200cd7d003ff1b1c275",
+      "source": "dashboard"
+    },
+    "qnap": {
+      "file": "qnap.svg",
+      "path": "svg/qnap.svg",
+      "sha256": "1d0bd6c4435820b347e7e2499f8a4c1bda5c4ee98d3818482bfec4904efd29d8",
+      "source": "dashboard"
+    },
+    "rackula": {
+      "file": "rackula.svg",
+      "path": "svg/rackula.svg",
+      "sha256": "6fc4e5512c11aee40aac0aec4e344b68cbb5f9c1f238f36f19e52137fc0a15c5",
+      "source": "selfhst"
+    },
+    "radarr": {
+      "file": "radarr.svg",
+      "path": "svg/radarr.svg",
+      "sha256": "c3d07ecdfab432ca97f26cf01fe06dbfc0993b5cb6093827b3de1c7421a6fb95",
+      "source": "dashboard"
+    },
+    "readarr": {
+      "file": "readarr.svg",
+      "path": "svg/readarr.svg",
+      "sha256": "38ae0e171833f8234278c03a19fe02ef8bdad1cb1c0aa71d23811f096ca0b988",
+      "source": "dashboard"
+    },
+    "recyclarr": {
+      "file": "recyclarr.svg",
+      "path": "svg/recyclarr.svg",
+      "sha256": "515d5954f3b0b55d60529e03467d13678d73391ae3d38a94144d1b26ecd02fd5",
+      "source": "dashboard"
+    },
+    "redis": {
+      "file": "redis.svg",
+      "path": "svg/redis.svg",
+      "sha256": "9c3d4a6458094687a5b035b1d890b808b3d6d06584625e0cbe38054d24e3b86d",
+      "source": "dashboard"
+    },
+    "romm": {
+      "file": "romm.svg",
+      "path": "svg/romm.svg",
+      "sha256": "c4da6353cb16e6c5196bf8baab8d4f249626469fe34503d9361764c20b50b7f1",
+      "source": "dashboard"
+    },
+    "rport": {
+      "file": "rport.svg",
+      "path": "svg/rport.svg",
+      "sha256": "c762e998906b6cfaff6814a7e1c9373b9e1054b40c2d33e778cc83712780c1ce",
+      "source": "dashboard"
+    },
+    "rustdesk": {
+      "file": "rustdesk.svg",
+      "path": "svg/rustdesk.svg",
+      "sha256": "f14e275f8b60adde7a026a54a44a4c5b79ff73ddbc21bcc7a338af04563029ce",
+      "source": "dashboard"
+    },
+    "sabnzbd": {
+      "file": "sabnzbd.svg",
+      "path": "svg/sabnzbd.svg",
+      "sha256": "1253fd62e310f2c7c436002a7864b8135654a20d36b2177e3900542fcf8497b0",
+      "source": "dashboard"
+    },
+    "semaphore": {
+      "file": "semaphore.svg",
+      "path": "svg/semaphore.svg",
+      "sha256": "37841b729da7444230308279cf7ae3133e0ddbcaa8f34a2ebe5e1c9fcb894a2b",
+      "source": "dashboard"
+    },
+    "shaarli": {
+      "file": "shaarli.svg",
+      "path": "svg/shaarli.svg",
+      "sha256": "451892b217ea84f3a3425e3182039208c75359359dd0c663ed56fd13000a96fe",
+      "source": "dashboard"
+    },
+    "shiori": {
+      "file": "shiori.svg",
+      "path": "svg/shiori.svg",
+      "sha256": "1c8aed9c89866a8ebf11c562e8dc70e178c7bb498ad4cc5719bac4bded317c1a",
+      "source": "dashboard"
+    },
+    "signal": {
+      "file": "signal.svg",
+      "path": "svg/signal.svg",
+      "sha256": "437ffbaa9a9f7ac579e40d267e0a55f83e66eefb716b3b4a05a2ab70ce7fd4e7",
+      "source": "dashboard"
+    },
+    "solidtime": {
+      "file": "solidtime.svg",
+      "path": "svg/solidtime.svg",
+      "sha256": "3b0b8c9f0279675248a2e3a84d7d5b4e703287e490d9c63b0a964a7b9afb9420",
+      "source": "dashboard"
+    },
+    "sonarr": {
+      "file": "sonarr.svg",
+      "path": "svg/sonarr.svg",
+      "sha256": "a5debe565281eb16b746d75b9ce72e22f2fb15c19b4f55428fdf62b84be79306",
+      "source": "dashboard"
+    },
+    "speedtest-tracker": {
+      "file": "speedtest-tracker.svg",
+      "path": "svg/speedtest-tracker.svg",
+      "sha256": "17b4b20f6a57b3f40249c1b6e77b1d3259fbbca707a79df52a1a5970fdb4c8c2",
+      "source": "selfhst"
+    },
+    "syncthing": {
+      "file": "syncthing.svg",
+      "path": "svg/syncthing.svg",
+      "sha256": "65d1430f7522bea0507259929f0033d7c62539d14757d7c6f5b62574eb4da2d3",
+      "source": "dashboard"
+    },
+    "synology": {
+      "file": "synology.svg",
+      "path": "svg/synology.svg",
+      "sha256": "989255fc7cf04784190ac811c8b8dd9358e3d52896776b26a8a9ebabee519869",
+      "source": "dashboard"
+    },
+    "tailscale": {
+      "file": "tailscale.svg",
+      "path": "svg/tailscale.svg",
+      "sha256": "cfa3645dcf2f595b9219cf8b0a67beced7fb0f025425859820ba044d1041ad98",
+      "source": "dashboard"
+    },
+    "tautulli": {
+      "file": "tautulli.svg",
+      "path": "svg/tautulli.svg",
+      "sha256": "f792a23f20b977aeac135cfc9aceb5589fa27e68160b7a278a539ff83621419c",
+      "source": "dashboard"
+    },
+    "teleport": {
+      "file": "teleport.svg",
+      "path": "svg/teleport.svg",
+      "sha256": "ee2f7d8f1180a943f1c10710f5f78cb85b0a633c23d4c67c58358975b772ae7c",
+      "source": "dashboard"
+    },
+    "timetagger": {
+      "file": "timetagger.svg",
+      "path": "svg/timetagger.svg",
+      "sha256": "fc4515aee4f5e86d8b483a364b6f346b6f0fdf9d7cfb4862c33b7002f6661773",
+      "source": "dashboard"
+    },
+    "traefik": {
+      "file": "traefik.svg",
+      "path": "svg/traefik.svg",
+      "sha256": "2c5f633eb532e02147a12f0e8971222129f52a19d7f29d5354fdbef4a00ed0c7",
+      "source": "dashboard"
+    },
+    "traggo": {
+      "file": "traggo.svg",
+      "path": "svg/traggo.svg",
+      "sha256": "91a3b27636fa793a97015521724ac9e7753ba92a7444f9a6719b0238c128c041",
+      "source": "dashboard"
+    },
+    "transmission": {
+      "file": "transmission.svg",
+      "path": "svg/transmission.svg",
+      "sha256": "f834ca2d002afebe8cda5d500512797d4fb97256ad38cdea1c93aea422b874de",
+      "source": "dashboard"
+    },
+    "truenas": {
+      "file": "truenas.svg",
+      "path": "svg/truenas.svg",
+      "sha256": "e827988e1e499a73a751b8953ab390996c33d530fa77fb08921a63b933f66c27",
+      "source": "dashboard"
+    },
+    "unraid": {
+      "file": "unraid.svg",
+      "path": "svg/unraid.svg",
+      "sha256": "b6a4843fbe264b3ae13b3f6e8a906577162b3c081d7ac7f2d54d898a6208d316",
+      "source": "dashboard"
+    },
+    "upsnap": {
+      "file": "upsnap.svg",
+      "path": "svg/upsnap.svg",
+      "sha256": "db44ec457f08ab7d4646cca99981a978696393e1de658238c8479d49bd7fd919",
+      "source": "dashboard"
+    },
+    "uptime-kuma": {
+      "file": "uptime-kuma.svg",
+      "path": "svg/uptime-kuma.svg",
+      "sha256": "f3caa8a8bac253a77fa2ae7e7bc9b062b55a006abd787b111533714152ec744c",
+      "source": "dashboard"
+    },
+    "vaultwarden": {
+      "file": "vaultwarden.svg",
+      "path": "svg/vaultwarden.svg",
+      "sha256": "afa3af723b4de7f502d2cc962352842a5cb41026bb5940a9f970cb5271b9472b",
+      "source": "dashboard"
+    },
+    "web-check": {
+      "file": "web-check.svg",
+      "path": "svg/web-check.svg",
+      "sha256": "d2c2e97bfd503d198dfccce5bce9c940f7c1272c193c89064171083ced87109d",
+      "source": "dashboard"
+    },
+    "webtrees": {
+      "file": "webtrees.svg",
+      "path": "svg/webtrees.svg",
+      "sha256": "cbad5e420837e92361d2313bc134a67fc19668ccf513bfb0d7243db44b5c0381",
+      "source": "dashboard"
+    },
+    "wger": {
+      "file": "wger.svg",
+      "path": "svg/wger.svg",
+      "sha256": "1a6e75ea5ed61dffce3680e467ea60378fbab56c0455274ef9e26adf33dfb76f",
+      "source": "dashboard"
+    },
+    "whisparr": {
+      "file": "whisparr.svg",
+      "path": "svg/whisparr.svg",
+      "sha256": "bade8700a5fbed646994197cf4a93533f4ca7113a971ce51bb81f9cf076dc5f8",
+      "source": "dashboard"
+    },
+    "wireguard": {
+      "file": "wireguard.svg",
+      "path": "svg/wireguard.svg",
+      "sha256": "900c0e96c80d0afb010fa490cb794de761b39cce26437b1f35a13641cfeb7c89",
+      "source": "dashboard"
+    },
+    "wordpress": {
+      "file": "wordpress.svg",
+      "path": "svg/wordpress.svg",
+      "sha256": "49dae7eb6d790fff860990cf5be51bd53c21d1e33e22c7a99f29583ab073b34a",
+      "source": "dashboard"
+    },
+    "xwiki": {
+      "file": "xwiki.svg",
+      "path": "svg/xwiki.svg",
+      "sha256": "b3aa874883cc0906fa71854ee0f842ed596b314be8670e230c020e2e6c3ebf5a",
+      "source": "dashboard"
+    },
+    "your-spotify": {
+      "file": "your-spotify.svg",
+      "path": "svg/your-spotify.svg",
+      "sha256": "7bc05f8ad22367fda8d4f06c300c38fc7d29f7d91301e5c0b27bc7aa8cde329b",
+      "source": "dashboard"
+    }
+  },
+  "schemaVersion": 1,
+  "sources": {
+    "dashboard": {
+      "commit": "57e939e504eda0ea764098015da93aa666ad6f31",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE.dashboard.txt",
+      "licenseSha256": "e58a8fa57781d1dc7158b333b68c99461031fd2c25dfbd23eac15a8e984cae56",
+      "repository": "homarr-labs/dashboard-icons"
+    },
+    "selfhst": {
+      "commit": "2053b70b283ffed5f2cc1424d1e17d9c554a846d",
+      "license": "CC-BY-4.0",
+      "licenseFile": "LICENSE.selfhst.txt",
+      "licenseSha256": "7e7170e3cebf88a9f60c7b8421418323c09304da1af4d5e90f4da1dc1c8a2661",
+      "repository": "selfhst/icons"
+    }
+  }
+}

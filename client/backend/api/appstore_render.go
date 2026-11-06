@@ -148,8 +148,13 @@ func isAppStoreProjectName(baseName, candidate string) bool {
 	if !strings.HasPrefix(candidate, prefix) {
 		return false
 	}
-	suffix, err := strconv.Atoi(strings.TrimPrefix(candidate, prefix))
-	return err == nil && suffix > 0
+	for _, component := range strings.Split(strings.TrimPrefix(candidate, prefix), "_") {
+		suffix, err := strconv.Atoi(component)
+		if err != nil || suffix <= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func legacySourceChanged(app *App, request DeployRequest) bool {

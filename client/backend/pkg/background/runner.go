@@ -43,15 +43,29 @@ func (r *Runner) Submit(key string, task Task) bool {
 	if key == "" || task == nil {
 		return false
 	}
-
-	r.mu.Lock()
-	if r.stopping {
-		r.mu.Unlock()
+	_, release, ok := r.Acquire(key)
+	if !ok {
 		return false
+	}
+	go func() { defer release(); r.run(key, task) }()
+	return true
+}
+
+// Acquire registers work before its goroutine is started. Call release only
+// after all result persistence and bounded cleanup have finished.
+func (r *Runner) Acquire(key string) (context.Context, func(), bool) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, nil, false
+	}
+	r.mu.Lock()
+	if r.stopping || r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return nil, nil, false
 	}
 	if _, exists := r.running[key]; exists {
 		r.mu.Unlock()
-		return false
+		return nil, nil, false
 	}
 	// Under mu, active matches admitted tasks and idle closes exactly at zero.
 	if r.active == 0 {
@@ -62,8 +76,8 @@ func (r *Runner) Submit(key string, task Task) bool {
 	r.wg.Add(1)
 	r.mu.Unlock()
 
-	go r.run(key, task)
-	return true
+	var once sync.Once
+	return r.ctx, func() { once.Do(func() { r.complete(key); r.wg.Done() }) }, true
 }
 
 func (r *Runner) Shutdown(ctx context.Context) error {
@@ -90,8 +104,6 @@ func (r *Runner) Wait(ctx context.Context) error {
 }
 
 func (r *Runner) run(key string, task Task) {
-	defer r.wg.Done()
-	defer r.complete(key)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			logging.Error("background task panicked", "key", key, "panic", redactLogValue(recovered))

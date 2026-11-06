@@ -35,6 +35,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
+import { createFadingTextController } from '@/utils/fadingOverflow.js'
 
 const props = defineProps({
   modelValue: { type: [String, Number], required: true },
@@ -45,20 +46,23 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'change'])
 
-const SCROLL_STEP = 200
-const SCROLL_DURATION = 220
+const SCROLL_STEP = 280
+const SCROLL_DURATION = 160
 const tabsRef = ref(null)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
 let scrollEl = null
 let resizeObserver = null
 let scrollAnimationFrame = null
+let scrollTarget = null
+let fadingController = null
 
 function checkScroll() {
   const el = scrollEl
   if (!el) return
   canScrollLeft.value = el.scrollLeft > 0
   canScrollRight.value = el.scrollLeft < el.scrollWidth - el.clientWidth - 1
+  fadingController?.measure()
 }
 
 function cancelScrollAnimation() {
@@ -66,14 +70,16 @@ function cancelScrollAnimation() {
     cancelAnimationFrame(scrollAnimationFrame)
     scrollAnimationFrame = null
   }
+  scrollTarget = null
 }
 
 function scrollTabs(delta) {
   if (!scrollEl) return
+  const previousTarget = scrollTarget ?? scrollEl.scrollLeft
   cancelScrollAnimation()
   const el = scrollEl
   const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth)
-  const target = Math.max(0, Math.min(maxScroll, el.scrollLeft + delta))
+  const target = Math.max(0, Math.min(maxScroll, previousTarget + delta))
   const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
   if (reduced || target === el.scrollLeft) {
     el.scrollLeft = target
@@ -82,11 +88,14 @@ function scrollTabs(delta) {
   }
   const startedAt = performance.now()
   const startedFrom = el.scrollLeft
+  scrollTarget = target
   const step = now => {
     const progress = Math.min(1, (now - startedAt) / SCROLL_DURATION)
     const eased = 1 - (1 - progress) ** 3
     el.scrollLeft = startedFrom + (target - startedFrom) * eased
+    checkScroll()
     scrollAnimationFrame = progress < 1 ? requestAnimationFrame(step) : null
+    if (progress === 1) scrollTarget = null
   }
   scrollAnimationFrame = requestAnimationFrame(step)
 }
@@ -94,6 +103,9 @@ function scrollTabs(delta) {
 function bindScroll() {
   scrollEl = tabsRef.value?.$el
   if (!scrollEl) return
+  fadingController = createFadingTextController(scrollEl, { axis: 'x', observe: false })
+  scrollEl.addEventListener('wheel', cancelScrollAnimation, { passive: true })
+  scrollEl.addEventListener('pointerdown', cancelScrollAnimation, { passive: true })
   scrollEl.addEventListener('scroll', checkScroll, { passive: true })
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(checkScroll)
@@ -110,6 +122,7 @@ function scrollActiveIntoView() {
   if (!el) return
   const active = el.querySelector('[aria-selected="true"]')
   if (!active) return
+  cancelScrollAnimation()
   const left = active.offsetLeft
   const right = left + active.offsetWidth
   const gutter = 34
@@ -130,7 +143,10 @@ watch(() => props.modelValue, () => nextTick(scrollActiveIntoView))
 onBeforeUnmount(() => {
   cancelScrollAnimation()
   scrollEl?.removeEventListener('scroll', checkScroll)
+  scrollEl?.removeEventListener('wheel', cancelScrollAnimation)
+  scrollEl?.removeEventListener('pointerdown', cancelScrollAnimation)
   resizeObserver?.disconnect()
+  fadingController?.dispose()
   window.removeEventListener('resize', checkScroll)
 })
 </script>

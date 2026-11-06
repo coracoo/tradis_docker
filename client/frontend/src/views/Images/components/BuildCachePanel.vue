@@ -1,5 +1,6 @@
 <template>
   <div class="build-cache-panel">
+    <p v-if="readStatus.partial || readStatus.pending" class="muted">{{ readStatus.pending ? '正在后台更新，先显示最近结果。' : '部分数据未更新，显示最近结果。' }}{{ readStatus.observedAt ? ` 采样于 ${formatTime(readStatus.observedAt)}` : '' }}</p>
     <!-- 加载状态 -->
     <div v-if="loading && buildCache.length === 0" class="loading-state">
       <DynamicIcon name="loading" :size="32" />
@@ -9,7 +10,7 @@
     <!-- 空状态 -->
     <div v-else-if="!loading && buildCache.length === 0" class="empty-state">
       <DynamicIcon name="hard-drive" :size="48" />
-      <p>暂无构建缓存</p>
+      <p>{{ loadError || (readStatus.pending ? '正在后台统计构建缓存...' : '暂无构建缓存') }}</p>
     </div>
 
     <!-- 缓存表格 - 复用 images 列表视图样式 -->
@@ -34,7 +35,7 @@
               <span class="type-badge">{{ item.Type || '-' }}</span>
             </td>
             <td class="cell-desc" :title="item.Description">{{ item.Description || '-' }}</td>
-            <td class="cell-size">{{ formatBytes(item.Size) }}</td>
+            <td class="cell-size">{{ item.Size >= 0 ? formatBytes(item.Size) : '未知' }}</td>
             <td>
               <span
                 class="status-badge"
@@ -66,9 +67,10 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { getBuildCache, pruneBuildCache } from '../../../api/images.js'
 import { formatBytes } from '../../../utils/format.js'
+import { formatResourceTime as formatTime } from '@/components/resource-workbench/resourcePresentation.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import { useUiStore } from '@/stores/ui.js'
@@ -76,7 +78,13 @@ import { useUiStore } from '@/stores/ui.js'
 const uiStore = useUiStore()
 
 const buildCache = ref([])
-const totalSize = ref(0)
+const readStatus = ref({})
+const loadError = ref('')
+let refreshTimer = null
+let disposed = false
+let pendingAttempts = 0
+let readGeneration = 0
+const totalSize = ref(null)
 const activeCount = ref(0)
 const loading = ref(false)
 const pruning = ref(false)
@@ -85,31 +93,29 @@ const confirmTitle = ref('')
 const confirmMessage = ref('')
 const confirmAction = ref(null)
 
-function formatTime(ts) {
-  if (!ts) return '-'
-  const d = new Date(ts)
-  if (isNaN(d.getTime())) {
-    const n = Number(ts)
-    if (!isNaN(n) && n > 0) {
-      return new Date(n * 1000).toLocaleString('zh-CN')
-    }
-    return '-'
-  }
-  return d.toLocaleString('zh-CN')
-}
-
 async function loadData(force = true) {
+  const generation = ++readGeneration
+  const current = () => !disposed && generation === readGeneration
+  clearTimeout(refreshTimer)
+  if (force) pendingAttempts = 0
   loading.value = true
   try {
     const data = await getBuildCache(force ? { force: '1' } : {})
+    if (!current()) return
+    loadError.value = ''
+    readStatus.value = data.read_status || {}
     buildCache.value = data.build_cache || []
-    totalSize.value = data.total_size || 0
+    totalSize.value = typeof data.total_size === 'number' ? data.total_size : null
     activeCount.value = data.active_count || 0
+    if (readStatus.value.pending) refreshTimer = setTimeout(() => loadData(false), 1500)
   } catch (e) {
+    if (!current()) return
+    loadError.value = e?.message || '获取构建缓存失败'
+    if (e?.code === 'DOCKER_INVENTORY_PENDING' && pendingAttempts++ < 5) { refreshTimer = setTimeout(() => loadData(false), 1500); return }
     console.error('获取构建缓存失败:', e)
     showToast('获取构建缓存失败', 'error')
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -160,6 +166,8 @@ function showToast(message, type = 'info') {
 onMounted(() => {
   loadData(false)
 })
+
+onBeforeUnmount(() => { disposed = true; clearTimeout(refreshTimer) })
 
 defineExpose({
   buildCache,
@@ -213,6 +221,8 @@ defineExpose({
 }
 
 .data-table th {
+  box-sizing: border-box;
+  height: var(--table-header-height);
   text-align: left;
   padding: 12px 16px;
   font-weight: 600;
@@ -220,8 +230,8 @@ defineExpose({
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
-  font-size: 0.75rem;
-  text-transform: uppercase;
+  font-size: var(--text-body-size);
+  line-height: 1.5;
 }
 
 html.dark .data-table th {
@@ -237,7 +247,7 @@ html.dark .data-table th {
 }
 
 .data-table tbody tr:hover td {
-  background: var(--color-primary-50);
+  background: var(--bg-hover);
 }
 
 .data-table tbody tr:last-child td {
@@ -286,12 +296,12 @@ html.dark .data-table th {
 
 .status-badge.in-use {
   background: var(--color-success-100);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 
 .status-badge.unused {
   background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 </style>

@@ -53,6 +53,7 @@ var (
 	speedTestRunning   bool
 
 	prepareMu      sync.Mutex
+	binDirMu       sync.Mutex
 	speedTestRunMu sync.Mutex
 	backgroundOnce sync.Once
 )
@@ -85,6 +86,8 @@ func defaultBinDir() string {
 }
 
 func ensureWritableBinDir() (string, error) {
+	binDirMu.Lock()
+	defer binDirMu.Unlock()
 	candidates := make([]string, 0, 3)
 	push := func(path string) {
 		path = strings.TrimSpace(path)
@@ -164,18 +167,24 @@ type Config struct {
 // SetConfig 设置配置 (应在 init 前调用)
 func SetConfig(c Config) {
 	if c.BinDir != "" {
+		binDirMu.Lock()
 		binDir = c.BinDir
+		binDirMu.Unlock()
 	}
 	if c.TestInterval > 0 {
+		bestIPsMu.Lock()
 		testInterval = c.TestInterval
+		bestIPsMu.Unlock()
 	}
 }
+
+func currentBinDir() string { binDirMu.Lock(); defer binDirMu.Unlock(); return binDir }
 
 // GetBinPath 获取 cfst 二进制路径
 func GetBinPath() string {
 	dir, err := ensureWritableBinDir()
 	if err != nil {
-		dir = binDir
+		dir = currentBinDir()
 	}
 	return filepath.Join(dir, "cfst")
 }
@@ -184,7 +193,7 @@ func GetBinPath() string {
 func GetIPListPath() string {
 	dir, err := ensureWritableBinDir()
 	if err != nil {
-		dir = binDir
+		dir = currentBinDir()
 	}
 	return filepath.Join(dir, DefaultIPListFile)
 }
@@ -193,7 +202,7 @@ func GetIPListPath() string {
 func GetResultPath() string {
 	dir, err := ensureWritableBinDir()
 	if err != nil {
-		dir = binDir
+		dir = currentBinDir()
 	}
 	return filepath.Join(dir, DefaultResultFile)
 }
@@ -268,9 +277,13 @@ func GetStatus(enabled bool) Status {
 			LastError: "CloudflareSpeedTest 已禁用（CLOUDFLARE_SPEED_TEST 未设置为 true），CDN 请求走域名直连",
 		}
 	}
+	// Resolving a writable directory may update the fallback error under the
+	// write lock. Resolve paths before taking the status snapshot read lock.
+	binPath, resultPath := GetBinPath(), GetResultPath()
+	_, binErr := os.Stat(binPath)
+	_, resultErr := os.Stat(resultPath)
 	bestIPsMu.RLock()
 	defer bestIPsMu.RUnlock()
-
 	bestIP := ""
 	if len(bestIPs) > 0 {
 		bestIP = bestIPs[0]
@@ -279,15 +292,12 @@ func GetStatus(enabled bool) Status {
 	result := make([]string, len(bestIPs))
 	copy(result, bestIPs)
 
-	_, binErr := os.Stat(GetBinPath())
-	_, resultErr := os.Stat(GetResultPath())
-
 	return Status{
 		Enabled:         enabled,
 		Running:         speedTestRunning,
-		BinPath:         GetBinPath(),
+		BinPath:         binPath,
 		BinExists:       binErr == nil,
-		ResultPath:      GetResultPath(),
+		ResultPath:      resultPath,
 		ResultExists:    resultErr == nil,
 		BestIP:          bestIP,
 		BestIPs:         result,
@@ -308,6 +318,7 @@ func setSpeedTestRunning(running bool) {
 func IsSpeedTestNeeded() bool {
 	bestIPsMu.RLock()
 	hasIPs := len(bestIPs) > 0
+	lastTest, interval := lastSpeedTestTime, testInterval
 	bestIPsMu.RUnlock()
 
 	if !hasIPs {
@@ -315,7 +326,7 @@ func IsSpeedTestNeeded() bool {
 	}
 
 	// 检查是否过期
-	if time.Since(lastSpeedTestTime) > testInterval {
+	if time.Since(lastTest) > interval {
 		return true
 	}
 
@@ -526,12 +537,13 @@ func runSpeedTest() (*SpeedTestResult, error) {
 	bestIPsMu.Lock()
 	bestIPs = ips
 	lastSpeedTestTime = time.Now()
+	testedAt := lastSpeedTestTime
 	lastSpeedTestError = ""
 	bestIPsMu.Unlock()
 
 	return &SpeedTestResult{
 		IPs:      ips,
-		TestedAt: lastSpeedTestTime,
+		TestedAt: testedAt,
 	}, nil
 }
 
@@ -734,9 +746,11 @@ func StartBackgroundSpeedTest() {
 
 		go func() {
 			checkInterval := time.Hour
+			bestIPsMu.RLock()
 			if testInterval < checkInterval {
 				checkInterval = testInterval
 			}
+			bestIPsMu.RUnlock()
 			ticker := time.NewTicker(checkInterval)
 			defer ticker.Stop()
 

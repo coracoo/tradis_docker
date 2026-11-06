@@ -7,11 +7,21 @@
 </template>
 
 <script setup>
+import IconLucideLogOut from '~icons/lucide/log-out'
+import IconLucideShieldCheck from '~icons/lucide/shield-check'
+import IconLucideTags from '~icons/lucide/tags'
+import IconTablerLogout from '~icons/tabler/logout'
+import IconTablerHelp from '~icons/tabler/help'
+import IconTablerShieldCheck from '~icons/tabler/shield-check'
+import IconTablerTags from '~icons/tabler/tags'
+import IconTablerServerCog from '~icons/tabler/server-cog'
 import { computed } from 'vue'
 import { useIconStore } from '@/stores/icons.js'
 
 // ===== Lucide 图标导入 =====
 import IconLucideActivity from '~icons/lucide/activity'
+import IconLucideBrain from '~icons/lucide/brain'
+import IconLucideSave from '~icons/lucide/save'
 import IconLucideArchive from '~icons/lucide/archive'
 import IconLucideArchiveRestore from '~icons/lucide/archive-restore'
 import IconLucideArrowDown from '~icons/lucide/arrow-down'
@@ -33,6 +43,7 @@ import IconLucideBox from '~icons/lucide/box'
 import IconLucideBoxes from '~icons/lucide/boxes'
 import IconLucideBrush from '~icons/lucide/brush'
 import IconLucidePackage from '~icons/lucide/package'
+import IconLucidePackageX from '~icons/lucide/package-x'
 import IconLucideBug from '~icons/lucide/bug'
 import IconLucideCalendar from '~icons/lucide/calendar'
 import IconLucideCheck from '~icons/lucide/check'
@@ -92,6 +103,7 @@ import IconLucideGraduationCap from '~icons/lucide/graduation-cap'
 import IconLucideHardDrive from '~icons/lucide/hard-drive'
 import IconLucideHeart from '~icons/lucide/heart'
 import IconLucideHexagon from '~icons/lucide/hexagon'
+import IconLucideHistory from '~icons/lucide/history'
 import IconLucideHouse from '~icons/lucide/house'
 import IconLucideImage from '~icons/lucide/image'
 import IconLucideInfo from '~icons/lucide/info'
@@ -130,15 +142,18 @@ import IconLucidePencil from '~icons/lucide/pencil'
 import IconLucidePhone from '~icons/lucide/phone'
 import IconLucidePin from '~icons/lucide/pin'
 import IconLucidePlay from '~icons/lucide/play'
+import IconLucidePlug from '~icons/lucide/plug'
 import IconLucidePlus from '~icons/lucide/plus'
 import IconLucidePower from '~icons/lucide/power'
 import IconLucideRefreshCw from '~icons/lucide/refresh-cw'
 import IconLucideRocket from '~icons/lucide/rocket'
 import IconLucideRotateCw from '~icons/lucide/rotate-cw'
+import IconLucideRotateCcw from '~icons/lucide/rotate-ccw'
 import IconLucideRuler from '~icons/lucide/ruler'
 import IconLucideScissors from '~icons/lucide/scissors'
 import IconLucideScrollText from '~icons/lucide/scroll-text'
 import IconLucideSearch from '~icons/lucide/search'
+import IconLucideSearchCheck from '~icons/lucide/search-check'
 import IconLucideSend from '~icons/lucide/send'
 import IconLucideServer from '~icons/lucide/server'
 import IconLucideServerCog from '~icons/lucide/server-cog'
@@ -168,6 +183,7 @@ import IconLucideUser from '~icons/lucide/user'
 import IconLucideVolume2 from '~icons/lucide/volume-2'
 import IconLucideVolumeX from '~icons/lucide/volume-x'
 import IconLucideWifi from '~icons/lucide/wifi'
+import IconLucideWrench from '~icons/lucide/wrench'
 import IconLucideX from '~icons/lucide/x'
 import IconLucideZap from '~icons/lucide/zap'
 
@@ -231,6 +247,7 @@ import IconTablerCubes from '~icons/tabler/box-multiple'
 import IconTablerDatabase from '~icons/tabler/database'
 import IconTablerLayers from '~icons/tabler/stack'  // tabler uses 'stack' for layers
 import IconTablerPackage from '~icons/tabler/package'
+import IconTablerPackageOff from '~icons/tabler/package-off'
 import IconTablerDeviceAnalytics from '~icons/tabler/device-analytics'
 import IconTablerDiamond from '~icons/tabler/diamond'
 import IconTablerDotsVertical from '~icons/tabler/dots-vertical'
@@ -246,6 +263,8 @@ import IconTablerFileText from '~icons/tabler/file-text'
 import IconTablerFilter from '~icons/tabler/filter'
 import IconTablerFlag from '~icons/tabler/flag'
 import IconTablerFolder from '~icons/tabler/folder'
+import IconTablerBrain from '~icons/tabler/brain'
+import IconTablerDeviceFloppy from '~icons/tabler/device-floppy'
 import IconTablerFolderMinus from '~icons/tabler/folder-minus'
 import IconTablerFolderOpen from '~icons/tabler/folder-open'
 import IconTablerFolderPlus from '~icons/tabler/folder-plus'
@@ -266,6 +285,7 @@ import IconTablerLayoutSidebar from '~icons/tabler/layout-sidebar'
 import IconTablerLink from '~icons/tabler/link'
 import IconTablerLinkOff from '~icons/tabler/link-off'
 import IconTablerList from '~icons/tabler/list'
+import IconTablerLogs from '~icons/tabler/logs'
 import IconTablerLocate from '~icons/tabler/map-pin'
 import IconTablerLock from '~icons/tabler/lock'
 import IconTablerLockOpen from '~icons/tabler/lock-open'
@@ -293,6 +313,8 @@ import IconTablerPlayerPause from '~icons/tabler/player-pause'
 import IconTablerPlus from '~icons/tabler/plus'
 import IconTablerPower from '~icons/tabler/power'
 import IconTablerRefresh from '~icons/tabler/refresh'
+import IconTablerRotateClockwise from '~icons/tabler/rotate-clockwise'
+import IconTablerRotate from '~icons/tabler/rotate'
 import IconTablerRobot from '~icons/tabler/robot'
 import IconTablerRocket from '~icons/tabler/rocket'
 import IconTablerRuler from '~icons/tabler/ruler'
@@ -300,6 +322,7 @@ import IconTablerScale from '~icons/tabler/scale'
 import IconTablerSchool from '~icons/tabler/school'
 import IconTablerScissors from '~icons/tabler/scissors'
 import IconTablerSearch from '~icons/tabler/search'
+import IconTablerZoomCheck from '~icons/tabler/zoom-check'
 import IconTablerSearchOff from '~icons/tabler/search-off'
 import IconTablerShoppingCart from '~icons/tabler/shopping-cart'
 import IconTablerSend from '~icons/tabler/send'
@@ -325,6 +348,9 @@ import IconTablerVolume from '~icons/tabler/volume'
 import IconTablerVolumeOff from '~icons/tabler/volume-off'
 import IconTablerWifi from '~icons/tabler/wifi'
 import IconTablerX from '~icons/tabler/x'
+import IconTablerHistory from '~icons/tabler/history'
+import IconTablerPlug from '~icons/tabler/plug'
+import IconTablerTool from '~icons/tabler/tool'
 
 const props = defineProps({
   name: {
@@ -345,6 +371,17 @@ const iconStore = useIconStore()
 
 // Lucide 图标映射表
 const lucideIconMap = {
+  'logout': IconLucideLogOut,
+  'circle-help': IconLucideCircleHelp,
+  'shield-check': IconLucideShieldCheck,
+  'tags': IconLucideTags,
+  'server-cog': IconLucideServerCog,
+  'rotate-cw': IconLucideRotateCw,
+  'refresh-cw': IconLucideRefreshCw,
+  'loading': IconLucideLoader2,
+  'layout-panel-left': IconLucidePanelLeft,
+  'brain': IconLucideBrain,
+  'save': IconLucideSave,
   'box': IconLucideBox,
   'container': IconLucideContainer,
   'mdi-docker': IconLucideContainer,
@@ -363,7 +400,11 @@ const lucideIconMap = {
   'play': IconLucidePlay,
   'pause': IconLucidePause,
   'stop': IconLucideSquare,
+  'square': IconLucideSquare,
   'restart': IconLucideRotateCw,
+  'reset': IconLucideRotateCcw,
+  'check-updates': IconLucideSearchCheck,
+  'destroy-project': IconLucidePackageX,
   'refresh': IconLucideRefreshCw,
   'delete': IconLucideTrash2,
   'trash': IconLucideTrash2,
@@ -432,6 +473,9 @@ const lucideIconMap = {
   'house': IconLucideHouse,
   'external-link': IconLucideExternalLink,
   'link': IconLucideLink,
+  'plug': IconLucidePlug,
+  'history': IconLucideHistory,
+  'wrench': IconLucideWrench,
   'unlink': IconLucideUnlink,
   'menu': IconLucideMenu,
   'apps': IconLucideLayoutGrid,
@@ -537,6 +581,17 @@ const lucideIconMap = {
 
 // Tabler 图标映射表
 const tablerIconMap = {
+  'logout': IconTablerLogout,
+  'circle-help': IconTablerHelp,
+  'shield-check': IconTablerShieldCheck,
+  'tags': IconTablerTags,
+  'server-cog': IconTablerServerCog,
+  'rotate-cw': IconTablerRotateClockwise,
+  'refresh-cw': IconTablerRefresh,
+  'loading': IconTablerLoader2,
+  'layout-panel-left': IconTablerLayoutSidebar,
+  'brain': IconTablerBrain,
+  'save': IconTablerDeviceFloppy,
   'box': IconTablerBox,
   'container': IconTablerContainer,
   'mdi-docker': IconTablerBrandDocker,
@@ -550,12 +605,16 @@ const tablerIconMap = {
   'containers': IconTablerContainer,
   'compose': IconTablerStack,
   'terminal': IconTablerTerminal,
-  'logs': IconTablerFileText,
+  'logs': IconTablerLogs,
   'start': IconTablerPlayerPlay,
   'play': IconTablerPlayerPlay,
   'pause': IconTablerPlayerPause,
   'stop': IconTablerSquare,
-  'restart': IconTablerRefresh,
+  'square': IconTablerSquare,
+  'restart': IconTablerRotateClockwise,
+  'reset': IconTablerRotate,
+  'check-updates': IconTablerZoomCheck,
+  'destroy-project': IconTablerPackageOff,
   'refresh': IconTablerRefresh,
   'delete': IconTablerTrash,
   'trash': IconTablerTrash,
@@ -624,6 +683,9 @@ const tablerIconMap = {
   'house': IconTablerHome,
   'external-link': IconTablerExternalLink,
   'link': IconTablerLink,
+  'plug': IconTablerPlug,
+  'history': IconTablerHistory,
+  'wrench': IconTablerTool,
   'unlink': IconTablerLinkOff,
   'menu': IconTablerMenu,
   'apps': IconTablerApps,
@@ -677,7 +739,7 @@ const tablerIconMap = {
   'git-pull-request': IconTablerGitPullRequest,
   'github': IconTablerBrandGithub,
   'gitlab': IconTablerBrandGitlab,
-  'docker': IconSimpleDocker,
+  'docker': IconTablerBrandDocker,
   'kubernetes': IconTablerHexagon,
   'code': IconTablerCode,
   'code-2': IconTablerCode,

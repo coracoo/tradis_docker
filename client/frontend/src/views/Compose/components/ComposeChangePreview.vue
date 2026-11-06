@@ -95,9 +95,9 @@ function kindLabel (kind) {
   font-weight: 600;
 }
 
-.summary-added { color: var(--color-success-600); }
-.summary-modified { color: var(--color-warning-600); }
-.summary-removed { color: var(--color-danger-600); }
+.summary-added { color: var(--status-success-fg); }
+.summary-modified { color: var(--status-warning-fg); }
+.summary-removed { color: var(--status-danger-fg); }
 
 .change-groups {
   border-block: 1px solid var(--border-subtle);
@@ -196,9 +196,9 @@ function kindLabel (kind) {
   white-space: nowrap;
 }
 
-.change-after {
-  border-color: color-mix(in srgb, var(--color-primary-500) 32%, var(--border-subtle)) !important;
-  color: var(--text-primary) !important;
+.change-values code.change-after {
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .change-kind {
@@ -208,9 +208,9 @@ function kindLabel (kind) {
   white-space: nowrap;
 }
 
-.is-added .change-kind { color: var(--color-success-600); }
-.is-modified .change-kind { color: var(--color-warning-600); }
-.is-removed .change-kind { color: var(--color-danger-600); }
+.is-added .change-kind { color: var(--status-success-fg); }
+.is-modified .change-kind { color: var(--status-warning-fg); }
+.is-removed .change-kind { color: var(--status-danger-fg); }
 
 .change-preview-empty {
   min-height: 120px;

@@ -1,13 +1,14 @@
 <template>
   <Modal
     v-model:visible="localVisible"
-    title="项目更新"
+    :title="taskTitle || '项目更新'"
     width="800px"
     :show-close="true"
     :close-on-esc="true"
     @close="handleClose"
   >
     <template #footer>
+      <LogFollowControl :following="following" :has-updates="hasUpdates" @latest="jumpToLatest" />
       <button 
         v-ripple
         class="action-btn" 
@@ -17,7 +18,11 @@
       </button>
     </template>
     
-    <div ref="logsContainer" class="update-logs ops-console ops-console__body ops-console--standalone">
+    <section v-if="existingTaskId && taskSnapshot" class="restored-task-status">
+      <StatusBadge :status="snapshotTone" :label="taskStatusLabel(taskSnapshot.status)" variant="minimal" />
+      <p v-if="taskSnapshot.error" class="restored-task-error">{{ taskSnapshot.error }}</p>
+    </section>
+    <div ref="logsContainer" class="update-logs ops-console ops-console__body ops-console--standalone" @scroll.passive="onScroll">
       <div v-if="logs.length === 0" class="logs-placeholder">
         正在连接更新服务...
       </div>
@@ -36,12 +41,22 @@
 <script setup>
 import { ref, watch, nextTick, computed, onBeforeUnmount } from 'vue'
 import Modal from '@/components/feedback/Modal.vue'
+import LogFollowControl from '@/components/ui/LogFollowControl.vue'
+import { useLogFollow } from '@/composables/useLogFollow.js'
 import { compose } from '@edition/api'
 import { formatTime } from '@/utils/format.js'
+import { buildApiUrl } from '@/utils/request.js'
+import StatusBadge from '@/components/ui/StatusBadge.vue'
+import { taskIsTerminal, taskStatusKind, taskStatusLabel } from '@/components/tasks/taskProgress.js'
 
 const props = defineProps({
+  operationScope: { type: Object, default: null },
   visible: { type: Boolean, default: false },
-  projectName: { type: String, default: '' }
+  projectName: { type: String, default: '' },
+  projectIdentity: { type: String, default: '' },
+  existingTaskId: { type: String, default: '' },
+  taskEnvironmentId: { type: String, default: 'local' },
+  taskTitle: { type: String, default: '' }
 })
 
 const emit = defineEmits(['update:visible', 'completed', 'task-started'])
@@ -56,16 +71,24 @@ const localVisible = computed({
 const logs = ref([])
 const streaming = ref(false)
 const logsContainer = ref(null)
+const taskSnapshot = ref(null)
+const snapshotTone = computed(() => ({ success: 'success', error: 'danger', cancelled: 'neutral', pending: 'info', running: 'info' })[taskStatusKind(taskSnapshot.value?.status)])
+const { following, hasUpdates, onScroll, onContentChange, jumpToLatest, reset: resetLogFollow } = useLogFollow(logsContainer)
+watch(() => logs.value.length, () => { if (props.visible) onContentChange() })
 let eventSource = null
+let dialogActive = true
+let requestController = null
+let streamGeneration = 0
+function isScopeActive() { return dialogActive && (props.operationScope?.isCurrent?.() ?? true) }
+function isDialogActive() { return props.visible && isScopeActive() }
 
 // 监听visible变化
-watch(() => props.visible, (newVal) => {
-  if (newVal && props.projectName) {
-    startUpdateStream()
-  } else if (!newVal) {
-    cleanup()
+watch(() => [props.visible, props.projectName, props.existingTaskId, props.taskEnvironmentId], ([open]) => {
+  cleanup()
+  if (open && (props.projectName || props.existingTaskId)) {
+    void startUpdateStream()
   }
-})
+}, { immediate: true })
 
 function handleClose() {
   cleanup()
@@ -73,6 +96,10 @@ function handleClose() {
 }
 
 function cleanup() {
+  streamGeneration += 1
+  requestController?.abort()
+  requestController = null
+  resetLogFollow()
   streaming.value = false
   if (eventSource) {
     eventSource.close()
@@ -82,6 +109,7 @@ function cleanup() {
 
 // 组件卸载时关闭 SSE 连接，避免依赖父组件手动调用 cleanup() 造成泄漏
 onBeforeUnmount(() => {
+  dialogActive = false
   cleanup()
 })
 
@@ -91,23 +119,47 @@ function formatLogTime(timestamp) {
 }
 
 async function startUpdateStream() {
+  if (!isDialogActive()) return
+  const project = { name: props.projectName, projectIdentity: props.projectIdentity }
+  const generation = streamGeneration
+  const current = () => generation === streamGeneration && isDialogActive()
+  requestController = new AbortController()
+  resetLogFollow()
   logs.value = []
+  taskSnapshot.value = null
   streaming.value = true
   
   await nextTick()
+  if (!current()) return
   
   // 关闭之前的连接
   if (eventSource) {
     eventSource.close()
   }
   
-  let taskId = ''
+  let taskId = props.existingTaskId
+  const taskEnvironmentId = props.taskEnvironmentId
+  let updateCompleted = false
+  const readSnapshot = async () => {
+    if (!props.existingTaskId || !current()) return null
+    try {
+      const snapshot = await compose.getTask(taskId, { signal: requestController.signal }, { environmentId: taskEnvironmentId })
+      if (!current() || updateCompleted) return null
+      if (snapshot?.environmentId && snapshot.environmentId !== taskEnvironmentId) return null
+      taskSnapshot.value = snapshot
+      return snapshot
+    } catch { return null }
+  }
   try {
-    const res = await compose.updateTask(props.projectName, { forcePull: true })
-    taskId = String(res?.taskId || '')
-    if (!taskId) throw new Error('未获取到任务ID')
-    emit('task-started', { name: props.projectName, taskId })
+    if (!taskId) {
+      const res = await compose.updateTask(project.name, { forcePull: true })
+      if (!isScopeActive()) return
+      taskId = String(res?.taskId || '')
+      if (!taskId) throw new Error('未获取到任务ID')
+      emit('task-started', { ...project, taskId })
+    }
   } catch (error) {
+    if (!current()) return
     streaming.value = false
     logs.value.push({
       type: 'error',
@@ -117,22 +169,27 @@ async function startUpdateStream() {
     return
   }
 
-  const url = compose.getTaskEventsUrl(taskId)
+  if (!current()) return
+
+  const url = props.existingTaskId
+    ? buildApiUrl(`/compose/tasks/${encodeURIComponent(taskId)}/events?environmentId=${encodeURIComponent(taskEnvironmentId)}`)
+    : compose.getTaskEventsUrl(taskId)
 
   eventSource = new EventSource(url)
+  const source = eventSource
+  if (props.existingTaskId) void readSnapshot()
   
   eventSource.onopen = () => {
-    logs.value.push({
+    if (!current()) return
+    if (!props.existingTaskId) logs.value.push({
       type: 'info',
       message: '连接成功，开始拉取镜像并更新容器，保持项目原有运行状态...',
       time: Date.now()
     })
   }
   
-  // 标记更新是否已完成
-  let updateCompleted = false
-  
   eventSource.onmessage = (event) => {
+    if (!current()) return
     let payload
     try {
       payload = JSON.parse(event.data || '{}')
@@ -144,15 +201,18 @@ async function startUpdateStream() {
       if (updateCompleted) return
       streaming.value = false
       updateCompleted = true
-      eventSource.close()
-      const succeeded = payload.status === 'success'
+      source.close()
+      if (props.existingTaskId) taskSnapshot.value = payload
+      const succeeded = ['success', 'completed'].includes(payload.status)
+      const cancelled = ['canceled', 'cancelled'].includes(payload.status)
+      const operation = props.existingTaskId ? '任务' : '更新任务'
       const pullFailures = Array.isArray(payload.result?.pullFailures) ? payload.result.pullFailures : []
-      let type = succeeded ? (pullFailures.length ? 'warning' : 'success') : 'error'
+      let type = succeeded ? (pullFailures.length ? 'warning' : 'success') : cancelled ? 'warning' : 'error'
       let message = succeeded
           ? (pullFailures.length
               ? `更新任务完成，但部分镜像拉取失败（${pullFailures.length} 项），对应服务使用本地镜像`
-              : '更新任务完成')
-          : `更新任务失败: ${payload.error || ''}`
+              : `${operation}完成`)
+          : cancelled ? '任务已取消' : `${operation}失败: ${payload.error || ''}`
       const serviceUpdates = Array.isArray(payload.result?.serviceUpdates) ? payload.result.serviceUpdates : []
       if (serviceUpdates.length) {
         const labels = {
@@ -197,18 +257,19 @@ async function startUpdateStream() {
     
     logs.value.push({ type, message, time: Date.now() })
     
-    // 自动滚动
-    nextTick(() => {
-      if (logsContainer.value) {
-        logsContainer.value.scrollTop = logsContainer.value.scrollHeight
-      }
-    })
   }
   
-  eventSource.onerror = () => {
+  eventSource.onerror = async () => {
+    if (!current()) return
     if (updateCompleted) return
     streaming.value = false
-    eventSource.close()
+    source.close()
+    const snapshot = await readSnapshot()
+    if (!current() || updateCompleted) return
+    if (snapshot && taskIsTerminal(snapshot.status)) {
+      source.onmessage({ data: JSON.stringify({ ...snapshot, type: 'result' }) })
+      return
+    }
     logs.value.push({
       type: 'warning',
       message: '任务日志连接已断开，可稍后在任务中心查看结果',
@@ -216,9 +277,13 @@ async function startUpdateStream() {
     })
   }
   
-  eventSource.addEventListener('close', () => {
+  eventSource.addEventListener('close', async () => {
+    if (!current()) return
     streaming.value = false
-    eventSource.close()
+    source.close()
+    if (updateCompleted) return
+    const snapshot = await readSnapshot()
+    if (current() && !updateCompleted && snapshot && taskIsTerminal(snapshot.status)) source.onmessage({ data: JSON.stringify({ ...snapshot, type: 'result' }) })
   })
 }
 
@@ -229,6 +294,8 @@ defineExpose({
 </script>
 
 <style scoped>
+.restored-task-status { display: grid; gap: var(--spacing-2); margin-bottom: var(--spacing-3); }
+.restored-task-error { margin: 0; max-height: 160px; overflow: auto; color: var(--status-danger-fg); font-size: var(--text-meta-size); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .update-logs {
   padding: 14px;
   max-height: 400px;
@@ -246,15 +313,15 @@ defineExpose({
 }
 
 .update-log-line.error {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .update-log-line.warning {
-  color: var(--color-warning-500);
+  color: var(--status-warning-fg);
 }
 
 .update-log-line.success {
-  color: var(--color-success-500);
+  color: var(--status-success-fg);
 }
 
 .log-time {
@@ -264,6 +331,7 @@ defineExpose({
 
 .log-message {
   word-break: break-all;
+  white-space: pre-wrap;
 }
 
 .action-btn {
@@ -271,7 +339,7 @@ defineExpose({
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);

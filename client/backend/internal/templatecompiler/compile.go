@@ -1,7 +1,6 @@
 package templatecompiler
 
 import (
-	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
@@ -66,6 +65,7 @@ func Compile(bundle SourceBundle, metadata PresentationMetadata) (CompileResult,
 		c.error("invalid_compose_root", "Compose root must be a mapping", normalized.ComposePath, "", 0, 0)
 	} else {
 		root := doc.Content[0]
+		c.validateServiceSemantics(root)
 		c.parseSecrets(root)
 		c.parseServices(root)
 		c.scanNode(root, nil)
@@ -641,16 +641,4 @@ func yamlPath(parts []string) string {
 		builder.WriteString(part)
 	}
 	return builder.String()
-}
-
-func cloneManifest(manifest Manifest) (Manifest, error) {
-	raw, err := json.Marshal(manifest)
-	if err != nil {
-		return Manifest{}, err
-	}
-	var clone Manifest
-	if err := json.Unmarshal(raw, &clone); err != nil {
-		return Manifest{}, err
-	}
-	return clone, nil
 }

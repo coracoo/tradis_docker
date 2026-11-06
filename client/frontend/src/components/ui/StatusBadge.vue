@@ -1,12 +1,12 @@
 <template>
   <span
     class="status-badge"
-    :class="[`status-${type}`, { 'status-pulse': pulse, 'status-minimal': variant === 'minimal' }]"
+    :class="[`status-${type}`, `status-tone-${tone}`, { 'status-pulse': pulse, 'status-minimal': variant === 'minimal' }]"
     role="status"
     aria-live="polite"
     :aria-label="`${label}状态`"
   >
-    <span v-if="showDot || variant === 'minimal'" class="status-dot" :class="[`dot-${status}`]"></span>
+    <StatusIndicator v-if="showDot || variant === 'minimal'" class="status-dot" :class="[`dot-${status}`]" :status="status" :tone="tone" />
     <span v-if="icon" class="status-icon">
       <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" v-html="iconSvg"></svg>
     </span>
@@ -16,18 +16,13 @@
 
 <script setup>
 import { computed } from 'vue'
+import StatusIndicator from './StatusIndicator.vue'
+import { statusTone } from '@/utils/statusTone.js'
 
 const props = defineProps({
   status: {
     type: String,
-    default: 'default',
-    validator: (value) => [
-      'running', 'stopped', 'paused', 'restarting', 'removing', 'created', 'partial',
-      'healthy', 'unhealthy', 'health-starting',
-      'unused', 'used', 'system', 'custom',
-      'update', 'error', 'warning', 'success', 'default',
-      'info', 'secondary', 'accent', 'unknown'
-    ].includes(value)
+    default: 'default'
   },
   label: {
     type: String,
@@ -56,25 +51,23 @@ const props = defineProps({
   }
 })
 
-// 状态配置映射。
-// 设计约定：stopped/unused 统一用 default（灰色）而非 danger（红色），
-// 红色只留给 unhealthy/error/dead/failed 等真正异常的状态。
+// Display labels and legacy type classes stay compatible; canonical tones come from statusTone.
 const statusConfig = {
   running: { label: '运行中', type: 'success', icon: 'play' },
   healthy: { label: '健康', type: 'success', icon: 'check' },
   unhealthy: { label: '不健康', type: 'danger', icon: 'alert' },
-  'health-starting': { label: '检测中', type: 'warning', icon: 'refresh' },
+  'health-starting': { label: '检测中', type: 'info', icon: 'refresh' },
   stopped: { label: '已停止', type: 'default', icon: 'square' },
   paused: { label: '已暂停', type: 'warning', icon: 'pause' },
   restarting: { label: '重启中', type: 'warning', icon: 'refresh' },
   removing: { label: '移除中', type: 'warning', icon: 'refresh' },
-  created: { label: '已创建', type: 'primary', icon: 'circle' },
+  created: { label: '已创建', type: 'info', icon: 'circle' },
   partial: { label: '部分运行', type: 'warning', icon: 'circle' },
   unused: { label: '未使用', type: 'default', icon: 'circle' },
   used: { label: '使用中', type: 'success', icon: 'check' },
   system: { label: '系统', type: 'warning', icon: 'home' },
   custom: { label: '自定义', type: 'primary', icon: 'settings' },
-  update: { label: '有可更新', type: 'primary', icon: 'arrow-up' },
+  update: { label: '更新', type: 'info', icon: 'arrow-up' },
   error: { label: '错误', type: 'danger', icon: 'x' },
   warning: { label: '警告', type: 'warning', icon: 'alert' },
   success: { label: '成功', type: 'success', icon: 'check' },
@@ -99,6 +92,7 @@ const iconSvgs = {
 
 const config = computed(() => statusConfig[props.status] || statusConfig.default)
 const type = computed(() => props.type || config.value.type)
+const tone = computed(() => props.type ? statusTone(props.type) : statusTone(props.status))
 const label = computed(() => props.label || config.value.label)
 const iconSvg = computed(() => iconSvgs[props.icon || config.value.icon] || iconSvgs.circle)
 </script>
@@ -110,19 +104,36 @@ const iconSvg = computed(() => iconSvgs[props.icon || config.value.icon] || icon
   gap: 6px;
   padding: 4px 10px;
   border-radius: 9999px;
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
+  background-color: var(--badge-bg);
+  color: var(--badge-fg);
+}
+.status-tone-success {
+  --badge-bg: var(--status-success-bg);
+  --badge-fg: var(--status-success-fg);
 }
 
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
-  flex-shrink: 0;
+.status-tone-info {
+  --badge-bg: var(--status-info-bg);
+  --badge-fg: var(--status-info-fg);
+}
+
+.status-tone-warning {
+  --badge-bg: var(--status-warning-bg);
+  --badge-fg: var(--status-warning-fg);
+}
+
+.status-tone-danger {
+  --badge-bg: var(--status-danger-bg);
+  --badge-fg: var(--status-danger-fg);
+}
+
+.status-tone-neutral {
+  --badge-bg: var(--status-neutral-bg);
+  --badge-fg: var(--status-neutral-fg);
 }
 
 .status-icon {
@@ -139,49 +150,6 @@ const iconSvg = computed(() => iconSvgs[props.icon || config.value.icon] || icon
   stroke-linejoin: round;
 }
 
-/* 状态类型样式 */
-.status-success {
-  background-color: var(--color-success-100);
-  color: var(--color-success-700);
-}
-
-.status-danger {
-  background-color: var(--color-danger-100);
-  color: var(--color-danger-700);
-}
-
-.status-warning {
-  background-color: var(--color-warning-100);
-  color: var(--color-warning-700);
-}
-
-.status-primary {
-  background-color: var(--color-primary-100);
-  color: var(--color-primary-700);
-}
-
-.status-secondary {
-  background-color: var(--color-secondary-100);
-  color: var(--color-secondary-700);
-}
-
-.status-accent {
-  background-color: var(--color-accent-100);
-  color: var(--color-accent-700);
-}
-
-.status-info {
-  background-color: var(--color-secondary-100);
-  color: var(--color-secondary-700);
-}
-
-.status-default {
-  background-color: var(--color-gray-100);
-  color: var(--color-gray-600);
-}
-
-/* === minimal 变体：表格/列表场景的极简风（圆点 + 文字，无底色） === */
-/* 与 filled 变体并存：filled 用于卡片/详情头部（强调），minimal 用于表格行（克制）。 */
 .status-minimal {
   background: transparent;
   padding: 3px;
@@ -190,103 +158,17 @@ const iconSvg = computed(() => iconSvgs[props.icon || config.value.icon] || icon
   color: var(--text-secondary);
 }
 
-.status-minimal .status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--text-tertiary);
-  box-shadow: 0 0 0 3px var(--border-subtle);
-  /* 覆盖 filled 模式里 dot 用 currentColor 的设定 */
-}
-
-/* minimal 圆点颜色映射（按 status，不按 type）。
-   约定：running/used 绿、stopped/unused 灰、unhealthy/error 红、paused/restarting/partial 黄、update 主色 */
-.status-minimal .dot-running,
-.status-minimal .dot-used,
-.status-minimal .dot-healthy,
-.status-minimal .dot-success {
-  background-color: var(--color-success-500);
-  box-shadow: 0 0 0 3px var(--ring-success);
-}
-
-.status-minimal .dot-stopped,
-.status-minimal .dot-unused,
-.status-minimal .dot-default,
-.status-minimal .dot-unknown {
-  background-color: var(--text-tertiary);
-  box-shadow: 0 0 0 3px var(--border-subtle);
-}
-
-.status-minimal .dot-created {
-  background-color: var(--color-primary-500, var(--color-primary));
-  box-shadow: 0 0 0 3px var(--ring-primary, color-mix(in srgb, var(--color-primary, #3b82f6) 18%, transparent));
-}
-
-.status-minimal .dot-unhealthy,
-.status-minimal .dot-error {
-  background-color: var(--color-danger-500);
-  box-shadow: 0 0 0 3px var(--ring-danger);
-}
-
-.status-minimal .dot-paused,
-.status-minimal .dot-restarting,
-.status-minimal .dot-removing,
-.status-minimal .dot-partial,
-.status-minimal .dot-warning,
-.status-minimal .dot-system,
-.status-minimal .dot-health-starting {
-  background-color: var(--color-warning-500);
-  box-shadow: 0 0 0 3px var(--ring-warning);
-}
-
-.status-minimal .dot-update {
-  background-color: var(--color-primary-500, var(--color-primary));
-  box-shadow: 0 0 0 3px var(--ring-primary, color-mix(in srgb, var(--color-primary, #3b82f6) 18%, transparent));
-}
-
-/* 脉冲动画 */
+/* Existing pulse API remains explicitly opt-in. */
 .status-pulse .status-dot {
   animation: pulse-dot 2s ease-in-out infinite;
 }
 
 @keyframes pulse-dot {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.6;
-    transform: scale(1.2);
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
 }
 
-/* Dark mode - 使用 color-mix 变量 */
-html.dark .status-success {
-  background-color: var(--color-success-500-20);
-}
-
-html.dark .status-danger {
-  background-color: var(--color-danger-500-20);
-}
-
-html.dark .status-warning {
-  background-color: var(--color-warning-500-15);
-}
-
-html.dark .status-primary {
-  background-color: var(--color-primary-500-20);
-}
-
-html.dark .status-secondary,
-html.dark .status-info {
-  background-color: var(--color-secondary-500-20);
-}
-
-html.dark .status-accent {
-  background-color: var(--color-accent-500-20);
-}
-
-html.dark .status-default {
-  background-color: var(--color-gray-500-20);
+@media (prefers-reduced-motion: reduce) {
+  .status-pulse .status-dot { animation: none; }
 }
 </style>

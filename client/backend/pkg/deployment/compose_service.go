@@ -2,6 +2,7 @@ package deployment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -64,8 +65,9 @@ type ComposeService struct {
 	hostProjectRoot string
 	runtime         ComposeRuntime
 	guard           ComposeProjectGuard
-	locks           sync.Map // projectName -> *sync.Mutex
 }
+
+var composeServiceProjectLocks sync.Map // absolute project path -> *sync.Mutex
 
 func NewComposeService(projectRoot, hostProjectRoot string, runtime ComposeRuntime, guard ComposeProjectGuard) (*ComposeService, error) {
 	projectRoot = strings.TrimSpace(projectRoot)
@@ -166,6 +168,16 @@ func composeAbsoluteBindIssues(composeYAML string) ([]PreflightIssue, error) {
 }
 
 func (service *ComposeService) Execute(ctx context.Context, taskID string, candidate DeploymentCandidate, sink ComposeTaskSink) (returnErr error) {
+	return service.execute(ctx, taskID, candidate, sink, false)
+}
+
+// ExecuteForJob uses the same deterministic executor. Its owner must verify
+// the deployment before reporting success; no second task or verifier is added.
+func (service *ComposeService) ExecuteForJob(ctx context.Context, taskID string, candidate DeploymentCandidate, sink ComposeTaskSink) error {
+	return service.execute(ctx, taskID, candidate, sink, true)
+}
+
+func (service *ComposeService) execute(ctx context.Context, taskID string, candidate DeploymentCandidate, sink ComposeTaskSink, deferVerification bool) (returnErr error) {
 	if strings.TrimSpace(taskID) == "" {
 		return NewStructuredError(ErrorCodeInvalidInput, errors.New("task id is required"), false, nil, nil)
 	}
@@ -214,11 +226,26 @@ func (service *ComposeService) Execute(ctx context.Context, taskID string, candi
 	}
 	appendLog("success", "配置已保存")
 	if !normalized.Options.AutoStart {
-		finish("success", map[string]any{"project": normalized.ProjectName, "autoStart": false}, "")
+		if !normalized.Options.CreateOnly {
+			finish("success", map[string]any{"project": normalized.ProjectName, "autoStart": false}, "")
+			return nil
+		}
+		createEnv := service.candidateEnvironment(normalized)
+		appendLog("info", "正在创建服务容器...")
+		if err := service.runtime.Run(ctx, projectDir, createEnv, []string{"compose", "create"}, func(line string) {
+			appendLog("info", line)
+		}); err != nil {
+			return service.finishExecutionError(finish, err, normalized.ProjectName)
+		}
+		if err := service.verifyCreated(ctx, projectDir, createEnv, normalized); err != nil {
+			finish("error", map[string]any{"project": normalized.ProjectName}, err.Error())
+			return NewStructuredError(ErrorCodeVerificationFailed, err, true, []string{"inspect_deployment", "retry"}, map[string]any{"project": normalized.ProjectName})
+		}
+		finish("success", map[string]any{"project": normalized.ProjectName, "autoStart": false, "created": true}, "")
 		return nil
 	}
 
-	env := service.composeEnvironment()
+	env := service.candidateEnvironment(normalized)
 	run := func(arguments []string, message string) error {
 		appendLog("info", message)
 		return service.runtime.Run(ctx, projectDir, env, arguments, func(line string) {
@@ -236,23 +263,39 @@ func (service *ComposeService) Execute(ctx context.Context, taskID string, candi
 		}
 	}
 	upArguments := []string{"compose", "up", "-d"}
+	if normalized.Options.Offline {
+		upArguments = append(upArguments, "--pull", "never", "--no-build")
+	}
 	if normalized.Options.Pull && !normalized.Options.Rebuild {
 		upArguments = append(upArguments, "--pull", "always")
 	}
 	if err := run(upArguments, "正在启动服务..."); err != nil {
 		return service.finishExecutionError(finish, err, normalized.ProjectName)
 	}
+	if deferVerification {
+		finish("success", map[string]any{"project": normalized.ProjectName, "verificationDeferred": true}, "")
+		return nil
+	}
 	verification, err := service.runtime.Verify(ctx, normalized.ProjectName)
 	if err != nil || !verification.Verified {
 		if err == nil {
 			err = errors.New("deployment verification failed")
 		}
-		finish("error", map[string]any{"project": normalized.ProjectName, "verification": verification}, err.Error())
-		return NewStructuredError(ErrorCodeVerificationFailed, err, true, []string{"inspect_deployment", "retry"}, map[string]any{"project": normalized.ProjectName})
+		diagnostic := VerificationFailureMessage(verification, err)
+		finish("error", map[string]any{"project": normalized.ProjectName, "verification": verification}, diagnostic)
+		return NewStructuredError(ErrorCodeVerificationFailed, fmt.Errorf("%s: %w", diagnostic, err), true, []string{"inspect_deployment", "retry"}, map[string]any{"project": normalized.ProjectName})
 	}
 	appendLog("success", "所有服务已成功启动")
 	finish("success", map[string]any{"project": normalized.ProjectName, "verification": verification}, "")
 	return nil
+}
+
+var ErrProjectContentChanged = errors.New("project compose content changed")
+var ErrProjectNotOwned = errors.New("project belongs to another deployment")
+
+type deploymentOwnerReceipt struct {
+	OwnerKey       string `json:"ownerKey"`
+	PinProjectName bool   `json:"pinProjectName"`
 }
 
 func (service *ComposeService) finishExecutionError(finish func(string, any, string), err error, projectName string) error {
@@ -266,6 +309,135 @@ func (service *ComposeService) finishExecutionError(finish func(string, any, str
 	}
 	finish("error", nil, err.Error())
 	return NewStructuredError(ErrorCodeExecutionFailed, err, true, []string{"inspect_deployment", "retry"}, map[string]any{"project": projectName})
+}
+
+func (service *ComposeService) verifyCreated(ctx context.Context, projectDir string, env []string, candidate DeploymentCandidate) error {
+	// Native Compose resolves the same ordered files and environment used by
+	// create. Inspect its model rather than recreating override/merge semantics.
+	var configLines []string
+	if err := service.runtime.Run(ctx, projectDir, env, []string{"compose", "config", "--format", "json"}, func(line string) { configLines = append(configLines, line) }); err != nil {
+		return err
+	}
+	var config struct {
+		Services map[string]struct {
+			Profiles []string `json:"profiles"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(strings.Join(configLines, "\n")), &config); err != nil {
+		return fmt.Errorf("resolve effective Compose services: %w", err)
+	}
+	if len(config.Services) == 0 {
+		return errors.New("effective Compose configuration contains no services")
+	}
+	activeProfiles := ComposeProfilesFromDotenv(candidate.Dotenv)
+	var lines []string
+	if err := service.runtime.Run(ctx, projectDir, env, []string{"compose", "ps", "-a", "--format", "json"}, func(line string) {
+		lines = append(lines, line)
+	}); err != nil {
+		return err
+	}
+	entries, err := parseComposePS(lines)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		seen[entry.Service] = entry.State
+	}
+	for serviceName, definition := range config.Services {
+		switch ComposeServiceActivation(definition.Profiles, activeProfiles) {
+		case "disabled":
+			continue
+		case "unknown":
+			return fmt.Errorf("service %s profile activation could not be resolved", serviceName)
+		}
+		state, exists := seen[serviceName]
+		if !exists {
+			return fmt.Errorf("service %s was not created", serviceName)
+		}
+		switch strings.ToLower(strings.TrimSpace(state)) {
+		case "created", "exited", "stopped":
+		default:
+			return fmt.Errorf("service %s is %s, want created or stopped", serviceName, state)
+		}
+	}
+	return nil
+}
+
+type composePSEntry struct {
+	Service string `json:"Service"`
+	State   string `json:"State"`
+}
+
+func parseComposePS(lines []string) ([]composePSEntry, error) {
+	joined := strings.TrimSpace(strings.Join(lines, "\n"))
+	if joined == "" {
+		return nil, errors.New("compose ps returned no services")
+	}
+	var entries []composePSEntry
+	if err := json.Unmarshal([]byte(joined), &entries); err == nil {
+		return entries, nil
+	}
+	entries = nil
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry composePSEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// DestroyProject removes a project created by a migration apply. The compose
+// file content must match expectedComposeSHA256 so a project the user changed
+// since the migration is never deleted. External volumes and bind contents are
+// untouched: `compose down --volumes` only removes anonymous and
+// project-declared volumes, and only the project directory is removed.
+func (service *ComposeService) DestroyProject(ctx context.Context, projectName, expectedComposeSHA256 string) error {
+	return service.destroyProject(ctx, projectName, expectedComposeSHA256, "", false)
+}
+
+// DestroyOwnedProject requires the receipt written atomically by this apply.
+// Content equality alone cannot distinguish concurrent identical candidates.
+func (service *ComposeService) DestroyOwnedProject(ctx context.Context, projectName, expectedComposeSHA256, ownerKey string) error {
+	return service.destroyProject(ctx, projectName, expectedComposeSHA256, ownerKey, true)
+}
+
+func (service *ComposeService) destroyProject(ctx context.Context, projectName, expectedComposeSHA256, ownerKey string, requireOwner bool) error {
+	unlock := service.lock(projectName)
+	defer unlock()
+	projectDir, err := service.projectDir(projectName)
+	if err != nil {
+		return err
+	}
+	cleanupEnv := service.composeEnvironment()
+	if requireOwner {
+		owner, err := os.ReadFile(filepath.Join(projectDir, ".tradis-deployment-owner"))
+		var receipt deploymentOwnerReceipt
+		if err != nil || json.Unmarshal(owner, &receipt) != nil || ownerKey == "" || receipt.OwnerKey != ownerKey {
+			return ErrProjectNotOwned
+		}
+		if receipt.PinProjectName {
+			cleanupEnv = append(cleanupEnv, "COMPOSE_PROJECT_NAME="+projectName)
+		}
+	}
+	composePath := filepath.Join(projectDir, "docker-compose.yml")
+	raw, err := os.ReadFile(composePath)
+	if err != nil {
+		return err
+	}
+	if ComposeContentHash(string(raw)) != strings.TrimSpace(expectedComposeSHA256) {
+		return ErrProjectContentChanged
+	}
+	if err := service.runtime.Run(ctx, projectDir, cleanupEnv, []string{"compose", "down", "--volumes", "--remove-orphans"}, func(string) {}); err != nil {
+		return err
+	}
+	return os.RemoveAll(projectDir)
 }
 
 func (service *ComposeService) projectDir(projectName string) (string, error) {
@@ -289,7 +461,7 @@ func (service *ComposeService) hostProjectPath(projectName string) string {
 }
 
 func (service *ComposeService) lock(projectName string) func() {
-	value, _ := service.locks.LoadOrStore(projectName, &sync.Mutex{})
+	value, _ := composeServiceProjectLocks.LoadOrStore(filepath.Join(service.projectRoot, projectName), &sync.Mutex{})
 	lock := value.(*sync.Mutex)
 	lock.Lock()
 	return lock.Unlock
@@ -307,7 +479,37 @@ func (service *ComposeService) validateCandidate(ctx context.Context, candidate 
 	if err := writeCandidateFiles(stageDir, candidate); err != nil {
 		return err
 	}
-	return service.runtime.ValidateConfig(ctx, stageDir, filepath.Join(stageDir, "docker-compose.yml"), service.composeEnvironment())
+	return service.runtime.ValidateConfig(ctx, stageDir, filepath.Join(stageDir, "docker-compose.yml"), service.candidateEnvironment(candidate))
+}
+
+// ResolveCandidateConfig asks native Compose for the evaluated configuration
+// using the same staged files and environment as validation and execution.
+// Callers must not persist or log this result because it can include dotenv.
+func (service *ComposeService) ResolveCandidateConfig(ctx context.Context, candidate DeploymentCandidate) (string, error) {
+	normalized, err := NormalizeDeploymentCandidate(candidate)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(service.projectRoot, 0755); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(service.projectRoot, ".tradis-preflight-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	if err := writeCandidateFiles(dir, normalized); err != nil {
+		return "", err
+	}
+	var lines []string
+	if err := service.runtime.Run(ctx, dir, service.candidateEnvironment(normalized), []string{"compose", "config", "--format", "json"}, func(line string) { lines = append(lines, line) }); err != nil {
+		return "", err
+	}
+	result := strings.Join(lines, "\n")
+	if !json.Valid([]byte(result)) {
+		return "", errors.New("native Compose returned invalid configuration")
+	}
+	return result, nil
 }
 
 // composeEnvironment reserves PROJECT_ROOT for the deployment target. Compose
@@ -386,6 +588,13 @@ func writeCandidateFiles(projectDir string, candidate DeploymentCandidate) error
 		if err := writeCandidateFileAtomic(path, []byte(entry.Content), os.FileMode(entry.Mode)); err != nil {
 			return err
 		}
+	}
+	if candidate.IdempotencyKey != "" {
+		owner, err := json.Marshal(deploymentOwnerReceipt{OwnerKey: candidate.IdempotencyKey, PinProjectName: candidate.Options.PinProjectName})
+		if err != nil {
+			return err
+		}
+		return writeCandidateFileAtomic(filepath.Join(projectDir, ".tradis-deployment-owner"), owner, 0o600)
 	}
 	return nil
 }

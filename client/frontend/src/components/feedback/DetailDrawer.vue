@@ -130,6 +130,9 @@ const titleId = `${overlayId}-title`
 }
 
 .drawer-panel {
+  color: var(--text-primary);
+  font-size: var(--text-body-size);
+  line-height: 1.5;
   background: var(--bg-elevated);
   border-left: 1px solid var(--border-subtle);
   height: 100%;
@@ -168,9 +171,9 @@ const titleId = `${overlayId}-title`
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-primary-100);
+  background: var(--bg-tertiary);
   border-radius: 10px;
-  color: var(--color-primary-700);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -180,7 +183,7 @@ const titleId = `${overlayId}-title`
 }
 
 .drawer-title {
-  font-size: 1rem;
+  font-size: var(--text-dialog-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -217,9 +220,9 @@ const titleId = `${overlayId}-title`
 }
 
 .close-btn:hover {
-  background: var(--color-danger-100);
-  border-color: var(--color-danger-200);
-  color: var(--color-danger-600);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .close-btn:focus-visible,
@@ -245,11 +248,12 @@ const titleId = `${overlayId}-title`
   justify-content: flex-end;
   gap: 12px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .drawer-footer :deep(button) {
-  min-height: 38px;
-  padding: 0 16px;
+  min-height: var(--control-height);
+  padding: 8px 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

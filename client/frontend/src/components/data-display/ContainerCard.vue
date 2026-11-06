@@ -1,16 +1,21 @@
 <template>
   <div class="container-card" :class="[statusClass]" @click="$emit('select')">
+    <slot name="selection" />
     <!-- 名称 -->
     <div class="card-header">
-      <h3 class="container-name" :title="container.Names?.[0] || container.Id">{{ displayName }}</h3>
+      <div class="container-title-copy">
+        <h3 class="container-name" :title="container.Names?.[0] || container.Id">{{ displayName }}</h3>
+        <InlineRemarkInput v-if="!isRemoteEnvironment" :value="container.remark || ''" :label="`${displayName} 备注`" :save="value => saveRemark(container, value)" />
+        <small v-else-if="container.remark" class="container-remark" :title="container.remark">{{ container.remark }}</small>
+      </div>
     </div>
 
     <!-- 状态 -->
     <div class="status-row">
-      <span class="status-badge" :class="containerState">{{ statusLabel }}</span>
-      <span v-if="hasUpdate" class="update-badge">
+      <StatusBadge :status="containerState" :label="statusLabel" :class="containerState" :show-dot="false" />
+      <span v-if="hasUpdate" class="update-badge" data-resource-badge="update">
         <DynamicIcon name="cloud-download" :size="12" />
-        可更新
+        更新
       </span>
     </div>
 
@@ -31,108 +36,67 @@
     </div>
 
     <!-- 操作按钮 -->
-    <div v-if="showActions" class="card-actions">
+    <ResourceRowActions v-if="showActions" variant="card" class="card-actions">
       <button 
         v-if="canLifecycle && isRunning"
-        class="action-btn stop"
+        class="action-btn warning"
         title="停止"
+        data-resource-action="stop"
+        :disabled="container.isSelf"
       @click.stop="$emit('stop')"
       >
         <DynamicIcon name="stop" :size="14" />
       </button>
       <button 
         v-if="canLifecycle && !isRunning"
-        class="action-btn success"
+        class="action-btn"
         title="启动"
+        data-resource-action="start"
+        :disabled="container.isSelf"
       @click.stop="$emit('start')"
       >
         <DynamicIcon name="play" :size="14" />
       </button>
-      <button v-if="canLifecycle" class="action-btn warning" title="重启" @click.stop="$emit('restart')">
+      <button v-if="canLifecycle" :disabled="container.isSelf" class="action-btn warning" data-resource-action="restart" title="重启" @click.stop="$emit('restart')">
         <DynamicIcon name="restart" :size="14" />
       </button>
-      <button v-if="canLogs" class="action-btn info" title="日志" @click.stop="$emit('logs')">
-        <DynamicIcon name="file-text" :size="14" />
+      <button v-if="canLogs" class="action-btn" data-resource-action="logs" title="日志" @click.stop="$emit('logs')">
+        <DynamicIcon name="logs" :size="14" />
       </button>
-      <button v-if="!isRemoteEnvironment" class="action-btn terminal" title="终端" @click.stop="$emit('terminal')">
-        <DynamicIcon name="terminal" :size="14" />
-      </button>
-      <button v-if="!isRemoteEnvironment" class="action-btn danger" title="删除" @click.stop="$emit('remove')">
-        <DynamicIcon name="delete" :size="14" />
-      </button>
-      <button
-        v-if="!isRemoteEnvironment"
-        class="action-btn more"
-        title="更多"
-        :class="{ 'is-active': moreMenuOpen }"
-        @click.stop="toggleMoreMenu"
-      >
-        <DynamicIcon name="more-vertical" :size="14" />
-      </button>
-    </div>
-
-    <AnchoredMenu
-      v-if="!isRemoteEnvironment"
-      :open="moreMenuOpen"
-      :anchor="moreMenuAnchor"
-      @update:open="handleMoreMenuOpenChange"
-    >
-      <button type="button" role="menuitem" @click="handleForceStopFromMenu">
-        <DynamicIcon name="zap" :size="14" />
-        强制停止
-      </button>
-    </AnchoredMenu>
+      <button v-if="!isRemoteEnvironment" :disabled="container.isSelf" type="button" title="终端" data-resource-action="terminal" @click.stop="$emit('terminal')"><DynamicIcon name="terminal" :size="14" /></button>
+      <button v-if="!isRemoteEnvironment" :disabled="container.isSelf" type="button" title="删除" data-resource-action="remove" @click.stop="$emit('remove')"><DynamicIcon name="delete" :size="14" /></button>
+      <template #menu>
+        <button v-if="!isRemoteEnvironment" :disabled="container.isSelf" type="button" title="强制停止" data-resource-action="stop" @click.stop="$emit('force-stop')"><DynamicIcon name="zap" :size="14" /></button>
+      </template>
+    </ResourceRowActions>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import StatusBadge from '../ui/StatusBadge.vue'
+import InlineRemarkInput from '@/components/resource-workbench/InlineRemarkInput.vue'
+import { computed } from 'vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
-import AnchoredMenu from '@/components/ui/AnchoredMenu.vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { formatDockerImageReference } from '@/utils/format.js'
 import { containerDisplayStatus } from '@/utils/resourceStatus.js'
 import { remoteCapabilityAllowed, useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 
 const props = defineProps({
+  saveRemark: { type: Function, default: () => false },
   container: {
     type: Object,
     required: true
   }
 })
 
-const emit = defineEmits(['select', 'start', 'stop', 'restart', 'logs', 'terminal', 'remove', 'force-stop'])
+defineEmits(['select', 'start', 'stop', 'restart', 'logs', 'terminal', 'remove', 'force-stop', 'remark'])
 
 const environmentContext = useEnvironmentContext()
 const isRemoteEnvironment = computed(() => environmentContext.isRemoteEnvironment?.value === true)
 const canLifecycle = computed(() => !isRemoteEnvironment.value || remoteCapabilityAllowed(environmentContext.environment?.value, 'container.manage'))
 const canLogs = computed(() => !isRemoteEnvironment.value || remoteCapabilityAllowed(environmentContext.environment?.value, 'container.logs'))
 const showActions = computed(() => canLifecycle.value || canLogs.value || !isRemoteEnvironment.value)
-
-const moreMenuOpen = ref(false)
-const moreMenuAnchor = ref(null)
-
-function toggleMoreMenu(event) {
-  if (moreMenuOpen.value) {
-    closeMoreMenu()
-    return
-  }
-  moreMenuAnchor.value = event?.currentTarget || null
-  moreMenuOpen.value = true
-}
-
-function closeMoreMenu() {
-  moreMenuOpen.value = false
-  moreMenuAnchor.value = null
-}
-
-function handleMoreMenuOpenChange(open) {
-  if (!open) closeMoreMenu()
-}
-
-function handleForceStopFromMenu() {
-  closeMoreMenu()
-  emit('force-stop')
-}
 
 // 显示名称
 const displayName = computed(() => {
@@ -224,7 +188,8 @@ const uptimeText = computed(() => {
 .container-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -237,40 +202,74 @@ const uptimeText = computed(() => {
 }
 
 .container-card:hover {
-  border-color: var(--border-medium);
+  border-color: var(--border-default);
   transform: none;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 .container-card:active {
-  transform: translateY(0) scale(0.99);
   transition-duration: 0.1s;
 }
 
-.container-stopped {
-  opacity: 0.9;
-}
-
 .container-stopped .container-name {
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
-/* 运行中的容器 - 主题色渐变 */
+/* Running state is carried by the status label. */
 .container-running {
-  background: linear-gradient(135deg, var(--bg-elevated) 0%, var(--color-primary-500-5) 100%);
+  background: var(--bg-elevated);
 }
 
 .container-running:hover {
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 /* 头部 */
 .card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 6px;
 }
 
+.container-title-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.container-remark {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-meta-size);
+}
+
+.remark-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.remark-edit-btn:hover,
+.remark-edit-btn:focus-visible {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
 .container-name {
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -292,7 +291,7 @@ const uptimeText = computed(() => {
   display: inline-block;
   padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
 }
 
@@ -302,52 +301,12 @@ const uptimeText = computed(() => {
   gap: 4px;
   padding: 3px 8px;
   border-radius: 6px;
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
-  font-size: 0.6875rem;
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
+  font-size: var(--text-meta-size);
   font-weight: 600;
 }
 
-.status-badge.running {
-  background: var(--color-success-100);
-  color: var(--color-success-700);
-}
-
-.status-badge.unhealthy {
-  background: var(--color-danger-100);
-  color: var(--color-danger-700);
-}
-
-.status-badge.health-starting {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
-}
-
-.status-badge.stopped {
-  background: var(--bg-tertiary);
-  color: var(--text-tertiary);
-}
-
-.status-badge.created {
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
-}
-
-.status-badge.paused {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
-}
-
-.status-badge.restarting,
-.status-badge.removing {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
-}
-
-.status-badge.error {
-  background: var(--color-danger-100);
-  color: var(--color-danger-700);
-}
 
 /* 信息列表 */
 .container-info {
@@ -365,14 +324,14 @@ const uptimeText = computed(() => {
 }
 
 .info-label {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .info-value {
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -384,146 +343,4 @@ const uptimeText = computed(() => {
   font-family: 'JetBrains Mono', monospace;
 }
 
-/* 操作按钮 */
-.card-actions {
-  display: flex;
-  gap: 6px;
-  padding-top: 8px;
-  padding-bottom: 2px;
-  margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.action-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: var(--bg-tertiary);
-  border: none;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-/* 启动 - 绿色 */
-.action-btn.success {
-  background: var(--color-success-100);
-  color: var(--color-success-600);
-}
-
-.action-btn.success svg {
-  stroke: var(--color-success-600);
-}
-
-.action-btn.success:hover {
-  background: var(--color-success-200);
-  color: var(--color-success-700);
-}
-
-.action-btn.success:hover svg {
-  stroke: var(--color-success-700);
-}
-
-/* 停止 - 粉红色 */
-.action-btn.stop {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-
-.action-btn.stop svg {
-  stroke: var(--color-danger-600);
-}
-
-.action-btn.stop:hover {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.action-btn.stop:hover svg {
-  stroke: var(--color-danger-700);
-}
-
-/* 重启 - 黄色 */
-.action-btn.warning {
-  background: var(--color-warning-100);
-  color: var(--color-warning-600);
-}
-
-.action-btn.warning:hover {
-  background: var(--color-warning-200);
-  color: var(--color-warning-700);
-}
-
-/* 查看/日志 - 浅蓝色 */
-.action-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-.action-btn.info svg {
-  stroke: #2563eb;
-}
-
-.action-btn.info:hover {
-  background: var(--color-primary-200);
-  color: var(--color-primary-800);
-}
-
-.action-btn.info:hover svg {
-  stroke: #1d4ed8;
-}
-
-/* 终端 - 浅黑色 */
-.action-btn.terminal {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
-.action-btn.terminal:hover {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-/* 更多菜单 - 浅黑色 */
-.action-btn.more {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
-.action-btn.more:hover,
-.action-btn.more.is-active {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-/* 删除 - 粉红色 */
-.action-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-
-.action-btn.danger svg {
-  stroke: var(--color-danger-600);
-}
-
-.action-btn.danger:hover {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.action-btn.danger:hover svg {
-  stroke: var(--color-danger-700);
-}
-
-.action-btn svg {
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
 </style>

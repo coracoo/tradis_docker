@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +22,55 @@ var navAIEnrichBatchRunning atomic.Bool
 var autoAIEnrichSuppressedUntil atomic.Int64
 
 var navigationAIHooksMu sync.RWMutex
+
+type navigationAIQuery interface {
+	database.NavigationQuery
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func navigationAIItemAllowed(ctx context.Context, q navigationAIQuery, navID, expectedAuto int) bool {
+	var advertised, lan, wan, source string
+	var automatic, hidden int
+	if q.QueryRowContext(ctx, `SELECT COALESCE(url,''),COALESCE(lan_url,''),COALESCE(wan_url,''),COALESCE(container_id,''),is_auto,is_deleted FROM navigation_items WHERE id=?`, navID).
+		Scan(&advertised, &lan, &wan, &source, &automatic, &hidden) != nil || hidden == 1 || (expectedAuto >= 0 && automatic != expectedAuto) {
+		return false
+	}
+	policy, err := database.LoadNavigationPolicy(ctx, q)
+	return err == nil && !policy.URLOccupied(advertised, lan, wan) && !policy.SourceSuppressed(source)
+}
+
+func updateNavigationAIIfCurrent(ctx context.Context, navID, expectedAuto int, query string, args ...any) (sql.Result, error) {
+	db := database.GetDB()
+	if db == nil {
+		return nil, nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if !navigationAIItemAllowed(ctx, tx, navID, expectedAuto) {
+		return nil, nil
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func eligibleNavigationAIIDs(ctx context.Context, db *sql.DB, ids []int) []int {
+	eligible := ids[:0]
+	for _, id := range ids {
+		if navigationAIItemAllowed(ctx, db, id, -1) {
+			eligible = append(eligible, id)
+		}
+	}
+	return eligible
+}
 
 type navigationEnrichmentMutex struct {
 	token chan struct{}
@@ -64,19 +111,6 @@ func suppressAutoAIEnrichFor(d time.Duration) {
 
 func isAutoAIEnrichSuppressed() bool {
 	return time.Now().UnixNano() < autoAIEnrichSuppressedUntil.Load()
-}
-
-func withNavAIEnrichLock(navID int, fn func()) {
-	if navID <= 0 || fn == nil {
-		return
-	}
-	muAny, _ := navAIEnrichLocks.LoadOrStore(navID, newNavigationEnrichmentMutex())
-	mu := muAny.(*navigationEnrichmentMutex)
-	if !mu.Lock(context.Background()) {
-		return
-	}
-	defer mu.Unlock()
-	fn()
 }
 
 func withNavAIEnrichLockContext(ctx context.Context, navID int, fn func()) {
@@ -142,7 +176,7 @@ func RunNavigationAIEnrichByID(navID int, force bool) int {
 		Scan(&title, &category, &icon, &isDeleted, &aiGenerated); err != nil {
 		return 0
 	}
-	if isDeleted == 1 {
+	if isDeleted == 1 || !navigationAIItemAllowed(context.Background(), db, navID, -1) {
 		return 0
 	}
 
@@ -209,6 +243,8 @@ func RunNavigationAIEnrichByTitle(title string, limit int, force bool) int {
 			ids = append(ids, id)
 		}
 	}
+	_ = rows.Close()
+	ids = eligibleNavigationAIIDs(context.Background(), db, ids)
 	// 批量识别只发一条汇总通知；逐项明细仍写入 ai_logs。
 	stats := &aiEnrichOutcomeStats{}
 	suppressedCtx := withNavEnrichStats(withNavNotifySuppressed(context.Background()), stats)
@@ -283,6 +319,7 @@ func runNavigationAIEnrichContext(ctx context.Context, limit int, force bool) in
 	query := "SELECT id FROM navigation_items WHERE is_deleted = 0"
 	args := []any{}
 	if !force {
+		query += " AND is_auto = 1"
 		query += " AND ai_generated = 0"
 		query += " AND (trim(title) = '' OR trim(category) = '' OR category = '默认' OR category = '未分类' OR trim(icon) = '' OR icon = 'mdi-docker')"
 	}
@@ -306,6 +343,8 @@ func runNavigationAIEnrichContext(ctx context.Context, limit int, force bool) in
 			ids = append(ids, id)
 		}
 	}
+	_ = rows.Close()
+	ids = eligibleNavigationAIIDs(ctx, db, ids)
 
 	logging.Debug("navigation AI enrichment selected items", "count", len(ids))
 
@@ -350,12 +389,15 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		if ctx.Err() != nil {
 			return
 		}
-		configuration := navigationAIConfigurationFor(s)
+		if db := database.GetDB(); db == nil || !navigationAIItemAllowed(ctx, db, navID, -1) {
+			return
+		}
+		configuration := navigationAIConfigurationForContext(ctx, s)
 		apiKey := configuration.APIKey
 		if ctx.Err() != nil {
 			return
 		}
-		if apiKey == "" {
+		if !configuration.Enabled {
 			return
 		}
 		baseUrl := configuration.BaseURL
@@ -370,6 +412,7 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		}
 
 		var title sql.NullString
+		var advertisedURL sql.NullString
 		var lanUrl sql.NullString
 		var wanUrl sql.NullString
 		var icon sql.NullString
@@ -379,8 +422,8 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		var isDeleted int
 		var aiGenerated int
 
-		if err := db.QueryRowContext(ctx, "SELECT title, lan_url, wan_url, icon, category, container_id, is_auto, is_deleted, ai_generated FROM navigation_items WHERE id = ?", navID).
-			Scan(&title, &lanUrl, &wanUrl, &icon, &category, &containerID, &isAuto, &isDeleted, &aiGenerated); err != nil {
+		if err := db.QueryRowContext(ctx, "SELECT title, url, lan_url, wan_url, icon, category, container_id, is_auto, is_deleted, ai_generated FROM navigation_items WHERE id = ?", navID).
+			Scan(&title, &advertisedURL, &lanUrl, &wanUrl, &icon, &category, &containerID, &isAuto, &isDeleted, &aiGenerated); err != nil {
 			return
 		}
 		if isDeleted == 1 || (aiGenerated == 1 && !force) {
@@ -403,6 +446,7 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		if labels == nil {
 			labels = map[string]string{}
 		}
+		labels = navigationIdentityLabels(labels, containerID.String)
 
 		currentTitle := strings.TrimSpace(title.String)
 		currentCategory := strings.TrimSpace(category.String)
@@ -462,21 +506,42 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 				}
 			}
 		}
+		validCandidates := categoryCandidates[:0]
+		for _, candidate := range categoryCandidates {
+			if navigationPurposeCategory(candidate, "", currentTitle, labels, image, nil, true) == candidate {
+				validCandidates = append(validCandidates, candidate)
+			}
+		}
+		categoryCandidates = validCandidates
 		if len(categoryCandidates) == 0 {
 			categoryCandidates = []string{"工具", "生产力", "开发", "数据库", "存储", "网络", "监控", "安全", "自动化", "AI工具", "多媒体", "未分类"}
 		}
 
 		faviconIcon := resolveFaviconIconContext(ctx, strings.TrimSpace(lanUrl.String), strings.TrimSpace(wanUrl.String))
-		normalizedTitle := normalizeNavigationTitle(currentTitle)
-		if normalizedTitle == "" {
-			normalizedTitle = simplifyImageTitle(image)
-		}
+		normalizedTitle := navigationApplicationTitle(currentTitle, labels, image, isAuto == 1)
+		// Even a failed/invalid model response can safely repair a proven runtime
+		// name. Compare original fields to avoid overwriting concurrent user edits;
+		// keep ai_generated unchanged so the model can be retried later.
+		modelUpdated := false
+		defer func() {
+			if modelUpdated || ctx.Err() != nil || isAuto != 1 {
+				return
+			}
+			fallbackCategory := navigationPurposeCategory("", currentCategory, currentTitle, labels, image, categoryCandidates, configuration.AllowCreateCategory)
+			if normalizedTitle == "" || (normalizedTitle == currentTitle && fallbackCategory == currentCategory) {
+				return
+			}
+			_, _ = updateNavigationAIIfCurrent(ctx, navID, isAuto, `UPDATE navigation_items SET title=?, category=?, updated_at=CURRENT_TIMESTAMP
+				WHERE id=? AND is_auto=1 AND is_deleted=0 AND COALESCE(title,'')=? AND COALESCE(category,'')=?`,
+				normalizedTitle, fallbackCategory, navID, title.String, category.String)
+		}()
 
 		userContent := map[string]any{
 			"navId":               navID,
 			"containerId":         strings.TrimSpace(containerID.String),
 			"title":               currentTitle,
 			"normalizedTitle":     normalizedTitle,
+			"applicationTitle":    normalizedTitle,
 			"category":            currentCategory,
 			"icon":                currentIcon,
 			"image":               strings.TrimSpace(image),
@@ -497,6 +562,7 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 			systemPrompt = "你是一个导航整理助手。你必须只输出严格 JSON：{\"title\":\"\",\"category\":\"\",\"icon\":\"\"}。title 与 category 必须非空。2.title 注意精简，如 **{name}-{name}-{number}** 的名字必须简化为 {name}；3.category 必须给出具体中文分类，仅当完全无法判断时输出**未分类**；4.icon 必须是 http(s) 图标 URL 或 lucide:app-window。5.不要输出解释、推理过程、Markdown、代码块或额外字段。"
 		}
 		systemPrompt += "\n补充：user JSON 里可能给了 categoryCandidates（分类候选）与 faviconIcon（可用的图标 URL）。如没有更合适的官方图标，可直接用 faviconIcon 作为 icon。"
+		systemPrompt += "\n命名规则：title 是用户认识的应用名，优先参考 applicationTitle、镜像及 Compose service/project 证据；不要照抄项目-服务-副本序号、容器 ID 或部署目录名。例如 project=tradis、service=tradis-client 的 tradis-tradis-client-1 应为 tradis。不能无证据删除合法版本号或用户自定义名称。category 必须是稳定、可复用的用途分类（如多媒体、存储、开发），不得使用应用名、项目名、服务名或运行实例名；证据不足时保留有效现有用途分类或未分类。"
 		if configuration.AllowCreateCategory {
 			systemPrompt += "\n分类规则：允许根据应用用途创建 categoryCandidates 之外的新中文分类；分类名应简短、稳定、可复用，避免为单个应用创建过细分类。"
 		} else {
@@ -511,9 +577,9 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 				{"role": "user", "content": string(userBytes)},
 			},
 			"temperature": configuration.Temperature,
-			"max_tokens":  800,
+			"max_tokens":  settings.ResolveAIOutputTokens(ctx, baseUrl, configuration.Protocol, model, 800, 800),
 		}
-		endpoint := editionNavigationAIEndpoint(baseUrl)
+		endpoint := editionNavigationAIEndpointForProtocol(baseUrl, configuration.Protocol)
 		appendAiLogContext(ctx, "navigation", "info", "ai_enrich_start", map[string]any{
 			"navId":       navID,
 			"containerId": strings.TrimSpace(containerID.String),
@@ -521,7 +587,7 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 			"model":       model,
 		})
 
-		aiResult, err := editionRunNavigationAIRequest(ctx, baseUrl, apiKey, payload)
+		aiResult, err := editionRunNavigationAIRequest(navigationAIProtocolContext(ctx, configuration.Protocol), baseUrl, apiKey, payload)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -594,34 +660,13 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		categoryStr, _ := raw["category"].(string)
 		iconStr, _ := raw["icon"].(string)
 
-		outTitle := normalizeNavigationTitle(normalizeDuplicatePairTitle(strings.TrimSpace(titleStr)))
-		if outTitle == "" {
+		outTitle := navigationApplicationTitle(titleStr, labels, image, isAuto == 1)
+		if strings.TrimSpace(titleStr) == "" || outTitle == "" {
 			outTitle = normalizedTitle
 		}
-		outCategory := strings.TrimSpace(categoryStr)
-		if strings.EqualFold(outCategory, "default") || outCategory == "默认" {
-			outCategory = "未分类"
-		}
-		if outCategory == "" {
-			outCategory = currentCategory
-		}
-		if outCategory == "" {
-			outCategory = "未分类"
-		}
-		if !configuration.AllowCreateCategory {
-			allowed := false
-			for _, candidate := range categoryCandidates {
-				if outCategory == candidate {
-					allowed = true
-					break
-				}
-			}
-			if !allowed {
-				outCategory = currentCategory
-				if outCategory == "" || outCategory == "默认" {
-					outCategory = "未分类"
-				}
-			}
+		outCategory := navigationPurposeCategory(categoryStr, currentCategory, currentTitle, labels, image, categoryCandidates, configuration.AllowCreateCategory)
+		if strings.EqualFold(outCategory, outTitle) {
+			outCategory = navigationPurposeCategory("", currentCategory, outTitle, labels, image, categoryCandidates, configuration.AllowCreateCategory)
 		}
 		outIcon := normalizeAIIconValue(strings.TrimSpace(iconStr))
 		outIcon = strings.Trim(outIcon, "`")
@@ -648,16 +693,24 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		}
 
 		updateSQL := ""
+		updateArgs := []any{outTitle, outCategory, outIcon, navID}
 		if force {
 			updateSQL = "UPDATE navigation_items SET title = COALESCE(NULLIF(?, ''), title), category = COALESCE(NULLIF(?, ''), category), icon = COALESCE(NULLIF(?, ''), icon), ai_generated = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_deleted = 0"
 		} else {
-			updateSQL = "UPDATE navigation_items SET title = CASE WHEN trim(title) = '' THEN COALESCE(NULLIF(?, ''), title) ELSE title END, category = CASE WHEN trim(category) = '' OR category = '默认' OR category = '未分类' THEN COALESCE(NULLIF(?, ''), category) ELSE category END, icon = CASE WHEN trim(icon) = '' OR icon = 'mdi-docker' THEN COALESCE(NULLIF(?, ''), icon) ELSE icon END, ai_generated = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_deleted = 0 AND ai_generated = 0"
+			updateSQL = "UPDATE navigation_items SET title = CASE WHEN trim(title) = '' OR (is_auto=1 AND title=? AND ?) THEN COALESCE(NULLIF(?, ''), title) ELSE title END, category = CASE WHEN trim(category) = '' OR category = '默认' OR category = '未分类' OR (is_auto=1 AND category=? AND ?) THEN COALESCE(NULLIF(?, ''), category) ELSE category END, icon = CASE WHEN trim(icon) = '' OR icon = 'mdi-docker' THEN COALESCE(NULLIF(?, ''), icon) ELSE icon END, ai_generated = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_deleted = 0 AND ai_generated = 0"
+			categoryNeedsRepair := navigationPurposeCategory("", currentCategory, currentTitle, labels, image, categoryCandidates, configuration.AllowCreateCategory) != currentCategory
+			updateArgs = []any{title.String, normalizedTitle != currentTitle, outTitle, category.String, categoryNeedsRepair, outCategory, outIcon, navID}
 		}
+		// A completed model response belongs to the exact fields it read. User
+		// edits and manual ownership are checked again inside the write lock.
+		updateSQL += " AND is_auto=? AND COALESCE(title,'')=? AND COALESCE(category,'')=? AND COALESCE(icon,'')=? AND COALESCE(url,'')=? AND COALESCE(lan_url,'')=? AND COALESCE(wan_url,'')=?"
+		updateArgs = append(updateArgs, isAuto, title.String, category.String, icon.String, advertisedURL.String, lanUrl.String, wanUrl.String)
 		editionBeforeNavigationAIUpdate(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		result, _ := db.ExecContext(ctx, updateSQL, outTitle, outCategory, outIcon, navID)
+		result, updateErr := updateNavigationAIIfCurrent(ctx, navID, isAuto, updateSQL, updateArgs...)
+		modelUpdated = updateErr == nil
 		affected := int64(0)
 		if result != nil {
 			affected, _ = result.RowsAffected()
@@ -674,6 +727,60 @@ func aiEnrichNavigationItemWithContext(ctx context.Context, navID int, labels ma
 		})
 	}
 	withNavAIEnrichLockContext(ctx, navID, run)
+}
+
+// Public / Community shared navigation enrichment: source keys carry stable
+// Compose identity without making a new Docker request or exposing credentials.
+func navigationIdentityLabels(labels map[string]string, sourceKey string) map[string]string {
+	result := make(map[string]string, len(labels)+2)
+	for key, value := range labels {
+		result[key] = value
+	}
+	if key, ok := strings.CutPrefix(strings.TrimSpace(sourceKey), "compose:"); ok {
+		project, service, _ := strings.Cut(key, ":")
+		if result["com.docker.compose.project"] == "" {
+			result["com.docker.compose.project"] = project
+		}
+		if result["com.docker.compose.service"] == "" {
+			result["com.docker.compose.service"] = service
+		}
+	}
+	return result
+}
+
+func navigationPurposeCategory(proposed, current, title string, labels map[string]string, image string, candidates []string, allowNew bool) string {
+	valid := func(category string) bool {
+		if category == "" || category == "默认" || strings.EqualFold(category, "default") {
+			return false
+		}
+		for _, identity := range []string{title, navigationApplicationTitle(title, labels, image, true), labels["com.docker.compose.project"], labels["com.docker.compose.service"], simplifyImageTitle(image)} {
+			if identity != "" && strings.EqualFold(category, identity) {
+				return false
+			}
+		}
+		// A model may invent another replica suffix; the same evidence-based
+		// normalization detects it without treating every hyphenated label as bad.
+		runtimeLabels := map[string]string{
+			"com.docker.compose.project": strings.ToLower(labels["com.docker.compose.project"]),
+			"com.docker.compose.service": strings.ToLower(labels["com.docker.compose.service"]),
+		}
+		return navigationApplicationTitle(strings.ToLower(category), runtimeLabels, image, true) == strings.ToLower(category)
+	}
+	proposed, current = strings.TrimSpace(proposed), strings.TrimSpace(current)
+	if valid(proposed) {
+		if allowNew || proposed == "未分类" {
+			return proposed
+		}
+		for _, candidate := range candidates {
+			if proposed == candidate {
+				return proposed
+			}
+		}
+	}
+	if valid(current) {
+		return current
+	}
+	return "未分类"
 }
 
 func normalizeDuplicatePairTitle(title string) string {
@@ -707,49 +814,6 @@ func simplifyImageTitle(image string) string {
 		image = image[:idx]
 	}
 	return normalizeNavigationTitle(image)
-}
-
-func listClayIconValues(limit int) []string {
-	dir := ""
-	for _, cand := range []string{
-		filepath.Join(".", "dist", "icons", "clay"),
-		filepath.Join(".", "icons", "clay"),
-		filepath.Join("..", "frontend", "public", "icons", "clay"),
-	} {
-		if st, err := os.Stat(cand); err == nil && st.IsDir() {
-			dir = cand
-			break
-		}
-	}
-	if dir == "" {
-		return nil
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-
-	items := make([]string, 0, len(entries))
-	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
-		}
-		name := ent.Name()
-		ext := strings.ToLower(filepath.Ext(name))
-		switch ext {
-		case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".avif", ".bmp", ".tif", ".tiff":
-		default:
-			continue
-		}
-		items = append(items, "/icons/clay/"+name)
-	}
-
-	sort.Strings(items)
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	return items
 }
 
 func normalizeAIIconValue(raw string) string {

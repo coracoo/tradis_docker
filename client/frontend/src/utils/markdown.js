@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
+import '@/assets/css/markdown.css'
 
 const HTML_ESCAPE_MAP = {
   '&': '&amp;',
@@ -73,8 +74,8 @@ function enhanceSafeMarkup(markup) {
 }
 
 function render(value, inline = false) {
-  const source = String(value ?? '').trim()
-  if (!source) return ''
+  const source = String(value ?? '')
+  if (!source.trim()) return ''
 
   const markup = inline
     ? marked.parseInline(source, MARKED_OPTIONS)
@@ -89,4 +90,26 @@ export function renderSafeMarkdown(value) {
 
 export function renderSafeMarkdownInline(value) {
   return render(value, true)
+}
+
+// Shared frontend: stable top-level blocks let streaming replies retain completed DOM.
+export function renderSafeMarkdownBlocks(value, streaming = false) {
+  const source = String(value ?? '')
+  if (!source.trim()) return []
+  const tokens = marked.lexer(source, MARKED_OPTIONS)
+  let offset = 0
+  return tokens.flatMap((token, index) => {
+    const id = offset
+    const raw = token.raw || ''
+    offset += raw.length
+    if (token.type === 'space' || token.type === 'def') return []
+    const fence = token.type === 'code' && raw.match(/^ {0,3}(`{3,}|~{3,})/)
+    const closedFence = fence && new RegExp(`\\n {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`).test(raw)
+    const closed = !streaming || index < tokens.length - 1 || /\n[ \t]*\n$/.test(raw) || closedFence
+    const blockTokens = [token]
+    blockTokens.links = tokens.links
+    return [{ id, html: closed
+      ? enhanceSafeMarkup(marked.parser(blockTokens, MARKED_OPTIONS))
+      : `<span class="stream-tail">${escapeHtml(raw)}</span>` }]
+  })
 }

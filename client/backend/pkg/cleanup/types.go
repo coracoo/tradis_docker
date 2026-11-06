@@ -21,10 +21,20 @@ const BuildCacheAggregateID = "all-unused"
 
 type Risk string
 
+// Risk remains in the API for compatibility; cleanup advice is independent of it.
+
 const (
 	RiskLow    Risk = "low"
 	RiskMedium Risk = "medium"
 	RiskHigh   Risk = "high"
+)
+
+type Recommendation string
+
+const (
+	RecommendationClean    Recommendation = "clean"
+	RecommendationOptional Recommendation = "optional"
+	RecommendationKeep     Recommendation = "keep"
 )
 
 type SizeState string
@@ -43,18 +53,23 @@ type Item struct {
 	Detail            string    `json:"detail"`
 	SizeBytes         int64     `json:"sizeBytes"`
 	SizeState         SizeState `json:"sizeState"`
+	SizeObservedAt    time.Time `json:"sizeObservedAt,omitempty"`
+	SizeStale         bool      `json:"sizeStale,omitempty"`
+	SizeSource        string    `json:"sizeSource,omitempty"`
 	RelatedContainers []string  `json:"relatedContainers"`
 }
 
 type CategoryEvaluation struct {
-	Key                   Category `json:"key"`
-	Label                 string   `json:"label"`
-	Risk                  Risk     `json:"risk"`
-	DefaultSelected       bool     `json:"defaultSelected"`
-	Count                 int      `json:"count"`
-	KnownReclaimableBytes int64    `json:"knownReclaimableBytes"`
-	UnknownSizeCount      int      `json:"unknownSizeCount"`
-	Items                 []Item   `json:"items"`
+	Key                   Category       `json:"key"`
+	Label                 string         `json:"label"`
+	Risk                  Risk           `json:"risk"`
+	Recommendation        Recommendation `json:"recommendation"`
+	RecommendationReason  string         `json:"recommendationReason"`
+	DefaultSelected       bool           `json:"defaultSelected"`
+	Count                 int            `json:"count"`
+	KnownReclaimableBytes int64          `json:"knownReclaimableBytes"`
+	UnknownSizeCount      int            `json:"unknownSizeCount"`
+	Items                 []Item         `json:"items"`
 }
 
 type Summary struct {

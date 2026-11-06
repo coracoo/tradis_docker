@@ -119,7 +119,7 @@ defineExpose({
 }
 
 .sort-label {
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
 }
 
@@ -128,7 +128,7 @@ defineExpose({
   align-items: center;
   gap: 4px;
   padding: 6px 12px;
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid transparent;
@@ -142,19 +142,19 @@ defineExpose({
 }
 
 .sort-btn.active {
-  color: var(--color-primary-600);
-  background: var(--color-primary-50);
+  color: var(--status-primary-fg);
+  background: var(--bg-selected);
   border-color: var(--color-primary-200);
 }
 
 .sort-icon {
   display: inline-flex;
   align-items: center;
-  font-size: 12px;
+  font-size: var(--text-meta-size);
 }
 
 .sort-placeholder {
-  font-size: 12px;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
 }
 
@@ -236,7 +236,7 @@ defineExpose({
   
   .sort-btn {
     padding: 4px 10px;
-    font-size: 0.8125rem;
+    font-size: var(--text-body-size);
   }
 }
 
@@ -259,8 +259,8 @@ defineExpose({
 }
 
 .skeleton-icon {
-  width: 32px;
-  height: 32px;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
   border-radius: 8px;
   background: linear-gradient(90deg, var(--bg-tertiary) 25%, var(--border-subtle) 50%, var(--bg-tertiary) 75%);
   background-size: 200% 100%;

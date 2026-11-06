@@ -5,6 +5,7 @@ import (
 	"context"
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/docker"
+	"dockerpanel/backend/pkg/dockerproxy"
 	"dockerpanel/backend/pkg/logging"
 	"dockerpanel/backend/pkg/registrycheck"
 	"dockerpanel/backend/pkg/settings"
@@ -104,6 +105,8 @@ func RegisterImageRoutes(r *gin.RouterGroup) {
 		group.GET("/proxy/history", getDockerProxyHistory)
 		group.POST("/proxy", updateDockerProxy)
 		group.POST("/mirrors/check", checkRegistryMirror)
+		group.GET("/ghcr-acceleration", ghcrAccelerationSettings)
+		group.PUT("/ghcr-acceleration", ghcrAccelerationSettings)
 		group.POST("/tag", tagImage)
 		group.GET("/export/:id", exportImage)
 		group.GET("/inspect/:id", inspectImage)
@@ -305,16 +308,20 @@ func extractImageInfoFromTar(tarPath string) (map[string]interface{}, error) {
 
 // Docker代理配置结构
 type DockerConfig struct {
-	Enabled         bool                       `json:"enabled"`
-	HTTPProxy       string                     `json:"HTTP Proxy"`
-	HTTPSProxy      string                     `json:"HTTPS Proxy"`
-	NoProxy         string                     `json:"No Proxy"`
-	RegistryMirrors []string                   `json:"registry-mirrors"`
-	Registries      map[string]docker.Registry `json:"registries"`
-	Effective       *DockerEffectiveConfig     `json:"effective,omitempty"`
-	ProxySource     string                     `json:"proxy_source,omitempty"`
-	MirrorSource    string                     `json:"mirror_source,omitempty"`
-	PendingRestart  bool                       `json:"pending_restart"`
+	CanUpdateProxy   *bool                      `json:"can_update_proxy,omitempty"`
+	CanUpdateMirrors *bool                      `json:"can_update_mirrors,omitempty"`
+	Message          string                     `json:"message,omitempty"`
+	Revision         string                     `json:"revision"`
+	Enabled          bool                       `json:"enabled"`
+	HTTPProxy        string                     `json:"HTTP Proxy"`
+	HTTPSProxy       string                     `json:"HTTPS Proxy"`
+	NoProxy          string                     `json:"No Proxy"`
+	RegistryMirrors  []string                   `json:"registry-mirrors"`
+	Registries       map[string]docker.Registry `json:"registries"`
+	Effective        *DockerEffectiveConfig     `json:"effective,omitempty"`
+	ProxySource      string                     `json:"proxy_source,omitempty"`
+	MirrorSource     string                     `json:"mirror_source,omitempty"`
+	PendingRestart   bool                       `json:"pending_restart"`
 }
 
 type DockerEffectiveConfig struct {
@@ -336,17 +343,18 @@ func convertRegistryToDocker(r *database.Registry) docker.Registry {
 	}
 }
 
-func convertRegistryToDatabase(r docker.Registry) *database.Registry {
-	return &database.Registry{
-		Name:     r.Name,
-		URL:      r.URL,
-		Username: r.Username,
-		Password: r.Password,
-	}
-}
-
 // 获取 Docker 代理配置
 func getDockerProxy(c *gin.Context) {
+	qnap, err := readQNAPDockerProxy(c.Request.Context())
+	detectionUnavailable := errors.Is(err, dockerproxy.ErrDetection)
+	if err != nil && !detectionUnavailable {
+		respondDockerProxyError(c, err)
+		return
+	}
+	if qnap != nil {
+		c.JSON(http.StatusOK, qnap)
+		return
+	}
 	resolved := loadDockerNetworkConfig(c.Request.Context())
 
 	// 获取注册表配置
@@ -364,6 +372,11 @@ func getDockerProxy(c *gin.Context) {
 	}
 
 	config := resolved.Config
+	if detectionUnavailable {
+		editable := false
+		config.CanUpdateProxy, config.CanUpdateMirrors = &editable, &editable
+		config.Message = "设备暂不可用，当前仅展示已有配置；恢复连接后可保存"
+	}
 	config.Registries = registries
 	config.ProxySource = resolved.ProxySource
 	config.MirrorSource = resolved.MirrorSource
@@ -382,6 +395,10 @@ func getDockerProxy(c *gin.Context) {
 
 // 更新 Docker 代理配置
 func updateDockerProxy(c *gin.Context) {
+	updateDockerProxyWithDaemonWriter(c, docker.UpdateDaemonConfig)
+}
+
+func updateDockerProxyWithDaemonWriter(c *gin.Context, updateDaemon func(*docker.DaemonConfig) error) {
 	var config DockerConfig
 	raw, readErr := c.GetRawData()
 	if readErr != nil {
@@ -400,6 +417,27 @@ func updateDockerProxy(c *gin.Context) {
 	_, hasEnabled := fields["enabled"]
 	_, hasMirrors := fields["registry-mirrors"]
 	_, hasRegistries := fields["registries"]
+	if hasEnabled && !hasMirrors && !hasRegistries {
+		updated, err := writeQNAPDockerProxy(c.Request.Context(), dockerproxy.Settings{Enabled: config.Enabled, HTTPProxy: config.HTTPProxy, HTTPSProxy: config.HTTPSProxy, NoProxy: config.NoProxy, Revision: config.Revision})
+		if err != nil {
+			respondDockerProxyError(c, err)
+			return
+		}
+		if updated != nil {
+			c.JSON(http.StatusOK, updated)
+			return
+		}
+	} else if hasEnabled || hasMirrors {
+		qnap, err := readQNAPDockerProxy(c.Request.Context())
+		if err != nil {
+			respondDockerProxyError(c, err)
+			return
+		}
+		if qnap != nil {
+			respondError(c, http.StatusBadRequest, "Container Station 仅支持在此单独保存代理设置", nil)
+			return
+		}
+	}
 
 	logging.Debug(
 		"Docker network configuration received",
@@ -428,8 +466,11 @@ func updateDockerProxy(c *gin.Context) {
 
 	// 保存到 daemon.json
 	if hasMirrors || hasEnabled {
-		if err := docker.UpdateDaemonConfig(daemonConfig); err != nil {
+		if err := updateDaemon(daemonConfig); err != nil {
 			logging.Error("Docker daemon configuration update failed", "error", err)
+			if respondDaemonConfigWriteError(c, err) {
+				return
+			}
 			respondError(c, http.StatusInternalServerError, "更新配置失败", err)
 			return
 		}
@@ -604,7 +645,7 @@ func pullImageWithOldCleanup(
 		return nil
 	}
 
-	reader, err := store.ImagePull(ctx, imageName, options)
+	reader, err := pullImageWithGHCRAcceleration(ctx, store, imageName, options)
 	if err != nil {
 		return result, errors.Join(err, releaseTemporaryReference())
 	}
@@ -664,7 +705,7 @@ func resolveImagePullOptions(imageName string, registry string) (string, types.I
 	}
 
 	if reg.Username != "" && reg.Password != "" {
-		authConfig := types.AuthConfig{
+		authConfig := registrytypes.AuthConfig{
 			Username: reg.Username,
 			Password: reg.Password,
 		}
@@ -686,9 +727,17 @@ func startImagePullTask(c *gin.Context) {
 	}
 
 	taskID := fmt.Sprintf("%d", time.Now().UnixNano())
-	_ = database.UpsertTask(taskID, "image_pull", "pending")
+	if err := database.UpsertTask(taskID, "image_pull", "pending"); err != nil {
+		respondError(c, http.StatusInternalServerError, "创建镜像拉取任务失败", err)
+		return
+	}
 
-	go runImagePullTask(taskID, strings.TrimSpace(req.Image), strings.TrimSpace(req.Registry), req.CleanupOldImage)
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
+		runImagePullTaskWithContext(ctx, taskID, strings.TrimSpace(req.Image), strings.TrimSpace(req.Registry), req.CleanupOldImage)
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "镜像拉取任务已提交",
@@ -697,14 +746,17 @@ func startImagePullTask(c *gin.Context) {
 }
 
 func runImagePullTask(taskID string, imageName string, registry string, cleanupOldImage bool) {
+	runImagePullTaskWithContext(resourceReadContext(), taskID, imageName, registry, cleanupOldImage)
+}
+
+func runImagePullTaskWithContext(ctx context.Context, taskID string, imageName string, registry string, cleanupOldImage bool) {
 	seq := int64(0)
 	appendLog := func(logType string, message string) {
 		seq++
 		_ = database.AppendTaskLogWithSeq(taskID, seq, time.Now(), logType, message)
 	}
 	finish := func(status string, result any, errStr string) {
-		dockerImageDisplayCache.invalidate()
-		dockerDiskDisplayCache.invalidate()
+		invalidateCleanupReadState()
 		_ = database.FinishTask(taskID, status, result, errStr)
 	}
 
@@ -730,7 +782,7 @@ func runImagePullTask(taskID string, imageName string, registry string, cleanupO
 	defer cli.Close()
 
 	cleanupResult, err := pullImageWithOldCleanup(
-		context.Background(),
+		ctx,
 		cli,
 		resolvedImage,
 		pullOptions,
@@ -855,7 +907,7 @@ func pullImageProgress(c *gin.Context) {
 			}
 
 			if reg.Username != "" && reg.Password != "" {
-				authConfig := types.AuthConfig{
+				authConfig := registrytypes.AuthConfig{
 					Username: reg.Username,
 					Password: reg.Password,
 				}
@@ -867,7 +919,7 @@ func pullImageProgress(c *gin.Context) {
 		}
 	}
 
-	reader, err := cli.ImagePull(ctx, imageName, options)
+	reader, err := pullImageWithGHCRAcceleration(ctx, cli, imageName, options)
 	if err != nil {
 		c.String(http.StatusInternalServerError, "data: %s\n\n", fmt.Sprintf(`{"error":%q}`, err.Error()))
 		flusher.Flush()
@@ -908,8 +960,7 @@ func pullImageProgress(c *gin.Context) {
 	}
 
 	clearImageUpdateRecordsByImageRefs(imageName)
-	dockerImageDisplayCache.invalidate()
-	dockerDiskDisplayCache.invalidate()
+	invalidateCleanupReadState()
 	push(map[string]any{"type": "done"})
 }
 
@@ -954,7 +1005,7 @@ func pullImage(c *gin.Context) {
 			logging.Debug("image pull selected configured registry", "registry", registry.Name)
 
 			if registry.Username != "" && registry.Password != "" {
-				authConfig := types.AuthConfig{
+				authConfig := registrytypes.AuthConfig{
 					Username: registry.Username,
 					Password: registry.Password,
 				}
@@ -971,7 +1022,7 @@ func pullImage(c *gin.Context) {
 		logging.Debug("image pull selected default registry")
 	}
 
-	reader, err := cli.ImagePull(c.Request.Context(), imageName, options)
+	reader, err := pullImageWithGHCRAcceleration(c.Request.Context(), cli, imageName, options)
 	if err != nil {
 		logging.Error("image pull failed", "image", req.Image, "error", err)
 		respondError(c, http.StatusInternalServerError, "拉取镜像失败", err)
@@ -1282,6 +1333,7 @@ type imageUpdateInfo struct {
 
 type imageUpdateCheckResult struct {
 	Updates            []imageUpdateInfo
+	Report             *imageUpdateCheckReport
 	TotalImages        int
 	FoundUpdates       int
 	RemoteErrors       int
@@ -1453,23 +1505,47 @@ func decideImageUpdateRecordWrite(old database.ImageUpdate, hasOld bool, localDi
 	return false, record, true
 }
 
-func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResult, error) {
+func runImageUpdateCheck(ctx context.Context, force bool) (result imageUpdateCheckResult, runErr error) {
 	if !imageUpdateCheckInFlight.TryLock() {
 		return imageUpdateCheckResult{}, errImageUpdateCheckInFlight
 	}
 	defer imageUpdateCheckInFlight.Unlock()
 
 	start := time.Now()
-	result := imageUpdateCheckResult{}
+	target := currentResourceDisplayIdentity().Target
+	result.Report = &imageUpdateCheckReport{Failures: []imageUpdateCheckFailure{}}
+	defer func() {
+		result.Duration = time.Since(start)
+		// A disconnected caller did not finish a check. Keep the previous report
+		// and never turn cancellation into registry failure/backoff state.
+		if ctx.Err() != nil {
+			result.Report = nil
+			runErr = ctx.Err()
+			return
+		}
+		if target != currentResourceDisplayIdentity().Target {
+			result.Report = nil
+			runErr = errors.New("Docker 目标已变更，请重新检测")
+			return
+		}
+		result.Report.FoundUpdates = result.FoundUpdates
+		if err := saveImageUpdateCheckReport(target, result.Report, runErr); err != nil {
+			result.Report.Status = "failed"
+			result.Report.Error = "检测结果保存失败，请重试。"
+			runErr = fmt.Errorf("保存镜像检测结果失败: %w", err)
+		}
+	}()
 
-	cli, err := docker.NewDockerClient()
+	cli, err := docker.NewDockerClientWithContext(ctx)
 	if err != nil {
+		result.Report.Error = "无法连接本机 Docker，请检查连接后重试。"
 		return result, err
 	}
 	defer cli.Close()
 
 	images, err := cli.ImageList(ctx, types.ImageListOptions{})
 	if err != nil {
+		result.Report.Error = "无法读取本机镜像，请检查 Docker 连接后重试。"
 		return result, err
 	}
 	result.TotalImages = len(images)
@@ -1477,6 +1553,7 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 	// 获取已有的更新记录，避免重复轮询同一镜像标签
 	existingUpdates, err := database.GetAllImageUpdates()
 	if err != nil {
+		result.Report.Error = "无法读取镜像更新记录，请稍后重试。"
 		return result, err
 	}
 	existingByTag := make(map[string]database.ImageUpdate, len(existingUpdates))
@@ -1498,8 +1575,14 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 	mirrors := daemonRegistryMirrors()
 
 	for _, img := range images {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		localImageIDs[img.ID] = struct{}{}
 		for _, tag := range img.RepoTags {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			localRepoTags[tag] = struct{}{}
 			if tag == "<none>:<none>" {
 				continue
@@ -1510,6 +1593,7 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 			switch decision.action {
 			case imageReconcileSkip:
 				// 仍是旧版本且记录存在（非 force），或非 force 下本地无法核验，跳过本轮检测
+				result.Report.SkippedCount++
 				continue
 			case imageReconcileRecheck:
 				// 旧记录可能失效（本地追平远端、本地 digest 已变化，或 force 下本地无法
@@ -1524,37 +1608,54 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 				if serr == nil {
 					if st.Unavailable {
 						result.SkippedUnavailable++
+						result.Report.SkippedCount++
 						continue
 					}
 					if t, ok := database.ParseSQLiteTime(st.NextCheckAt); ok && time.Now().Before(t) {
 						result.SkippedBackoff++
+						result.Report.SkippedCount++
 						continue
 					}
 				}
 			}
 
 			localDigestValues := repoDigestValues(img.RepoDigests)
+			result.Report.CheckedCount++
 			remoteDigest, remoteUpToDate, derr := imageRemoteDigestResolve(ctx, tag, localDigestValues, mirrors)
-			if derr != nil {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if derr != nil || remoteDigest == "" {
 				remoteErrors++
+				result.Report.Failures = append(result.Report.Failures, imageUpdateCheckFailure{RepoTag: tag, Message: imageUpdateFailureMessage(derr)})
+				if derr == nil {
+					derr = errors.New("仓库未返回可核验的镜像摘要")
+				}
 				recordImageRemoteDigestFailureIfLive(ctx, tag, derr)
 				continue
 			}
 			_ = database.ResetImageRemoteDigestStatus(tag)
-			if remoteDigest == "" {
-				continue
-			}
 			if remoteUpToDate {
 				// 直连链任一来源（含 index 子项展开）命中本地 RepoDigests 集合，镜像已追平，清除更新记录
-				clearImageUpdateRecordsByImageRefs(tag)
-				delete(existingByTag, tag)
+				if err := clearImageUpdateRecordsByImageRefs(tag); err != nil {
+					writeErrors++
+					result.Report.Failures = append(result.Report.Failures, imageUpdateCheckFailure{RepoTag: tag, Message: "镜像已是最新，但旧更新标记清除失败，请稍后重试。"})
+					logging.Error("image update marker cleanup failed", "image", tag, "error", err)
+				} else {
+					delete(existingByTag, tag)
+				}
 				continue
 			}
 			upToDate, record, notify := decideImageUpdateRecordWrite(old, hasOld, localDigestValues, localDigest, remoteDigest)
 			if upToDate {
 				// 远端 digest 已命中本地 RepoDigests 集合，镜像已追平，清除更新记录
-				clearImageUpdateRecordsByImageRefs(tag)
-				delete(existingByTag, tag)
+				if err := clearImageUpdateRecordsByImageRefs(tag); err != nil {
+					writeErrors++
+					result.Report.Failures = append(result.Report.Failures, imageUpdateCheckFailure{RepoTag: tag, Message: "镜像已是最新，但旧更新标记清除失败，请稍后重试。"})
+					logging.Error("image update marker cleanup failed", "image", tag, "error", err)
+				} else {
+					delete(existingByTag, tag)
+				}
 				continue
 			}
 			record.RepoTag = tag
@@ -1569,6 +1670,7 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 
 			if err := database.SaveImageUpdate(&record); err != nil {
 				writeErrors++
+				result.Report.Failures = append(result.Report.Failures, imageUpdateCheckFailure{RepoTag: tag, Message: "镜像检测成功，但更新记录保存失败，请稍后重试。"})
 				logging.Error("image update state persistence failed", "image", tag, "error", err)
 			}
 		}
@@ -1581,7 +1683,6 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 	result.FoundUpdates = len(updates)
 	result.RemoteErrors = remoteErrors
 	result.WriteErrors = writeErrors
-	result.Duration = time.Since(start)
 
 	return result, nil
 }
@@ -1589,7 +1690,7 @@ func runImageUpdateCheck(ctx context.Context, force bool) (imageUpdateCheckResul
 // recordImageRemoteDigestFailureIfLive 在运行 ctx 仍然存活时记录远端 digest 获取
 // 失败并写退避表；ctx 已取消（前端断连/手动中断）时整体跳过——整个 run 正在拆除，
 // 剩余 tag 的失败不是 registry 的错，不应毒化退避（连续断连会把镜像标记成
-// unavailable）。daemon 兜底走 Background，不受调用方 ctx 取消影响。
+// unavailable）。daemon 兜底同样沿用调用方 ctx。
 func recordImageRemoteDigestFailureIfLive(ctx context.Context, tag string, resolveErr error) {
 	if ctx == nil || ctx.Err() != nil {
 		return
@@ -1651,10 +1752,15 @@ func deliverImageUpdateNotifications(unnotified []database.ImageUpdate) {
 }
 
 func StartImageUpdateScheduler() {
-	go func() {
+	localTaskRunner().Submit("image-update-scheduler", func(ctx context.Context) error {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
-		for range ticker.C {
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+			}
 			s, err := settings.GetSettings()
 			if err != nil {
 				logging.Warn("image update scheduler could not load settings", "error", err)
@@ -1670,7 +1776,6 @@ func StartImageUpdateScheduler() {
 				continue
 			}
 
-			ctx := context.Background()
 			result, cerr := runImageUpdateCheck(ctx, false)
 			now := time.Now()
 			atomic.StoreInt64(&imageUpdateLastRun, now.Unix())
@@ -1708,7 +1813,7 @@ func StartImageUpdateScheduler() {
 				))
 			}
 		}
-	}()
+	})
 }
 
 func checkImageUpdates(c *gin.Context) {
@@ -1724,7 +1829,11 @@ func checkImageUpdates(c *gin.Context) {
 			return
 		}
 		system.LogSimpleEvent("error", fmt.Sprintf("手动镜像更新检测失败: %v", err))
-		respondError(c, http.StatusInternalServerError, "写入镜像更新记录失败", err)
+		message := "镜像更新检测失败，请重试。"
+		if result.Report != nil && result.Report.Error != "" {
+			message = result.Report.Error
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": message, "report": result.Report})
 		return
 	}
 	if result.WriteErrors > 0 {
@@ -1736,7 +1845,7 @@ func checkImageUpdates(c *gin.Context) {
 			result.RemoteErrors,
 			result.Duration.Seconds(),
 		))
-		respondError(c, http.StatusInternalServerError, fmt.Sprintf("写入镜像更新记录失败: %d 条", result.WriteErrors), nil)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("写入镜像更新记录失败: %d 条", result.WriteErrors), "report": result.Report})
 		return
 	}
 	if result.FoundUpdates > 0 {
@@ -1761,6 +1870,7 @@ func checkImageUpdates(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"updates":            result.Updates,
+		"report":             result.Report,
 		"remoteErrors":       result.RemoteErrors,
 		"skippedBackoff":     result.SkippedBackoff,
 		"skippedUnavailable": result.SkippedUnavailable,
@@ -1773,7 +1883,12 @@ func listStoredImageUpdates(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "获取镜像更新记录失败", err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"updates": storedImageUpdateInfos(items)})
+	report, err := loadImageUpdateCheckReport(currentResourceDisplayIdentity().Target)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "获取最近镜像检测结果失败", nil)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"updates": storedImageUpdateInfos(items), "report": report})
 }
 
 // storedImageUpdateInfos 把 image_updates 记录转换为接口返回结构，与容器角标
@@ -1811,8 +1926,9 @@ func markManualImageUpdatesSeen(updates []imageUpdateInfo) {
 	}
 }
 
-func clearImageUpdateRecordsByImageRefs(refs ...string) {
+func clearImageUpdateRecordsByImageRefs(refs ...string) error {
 	seen := make(map[string]struct{})
+	var clearErrors []error
 	for _, ref := range refs {
 		for _, repoTag := range normalizeImageVariants(ref) {
 			repoTag = strings.TrimSpace(repoTag)
@@ -1823,12 +1939,15 @@ func clearImageUpdateRecordsByImageRefs(refs ...string) {
 				continue
 			}
 			seen[repoTag] = struct{}{}
-			_ = database.DeleteImageUpdateByRepoTag(repoTag)
+			if err := database.DeleteImageUpdateByRepoTag(repoTag); err != nil {
+				clearErrors = append(clearErrors, err)
+			}
 		}
 	}
 	if len(seen) > 0 {
 		invalidateImageUpdateMapCache()
 	}
+	return errors.Join(clearErrors...)
 }
 
 // staleImageUpdateRepoTags 汇总需要清理的 image_updates 记录 repo_tag：
@@ -1968,7 +2087,7 @@ func applyImageUpdates(c *gin.Context) {
 			if host := imageHost(name); host != "" {
 				if regs, e := database.GetAllRegistries(); e == nil {
 					if r := matchRegistry(regs, host); r != nil && (r.Username != "" || r.Password != "") {
-						authCfg := types.AuthConfig{
+						authCfg := registrytypes.AuthConfig{
 							Username: r.Username,
 							Password: r.Password,
 						}
@@ -2037,7 +2156,7 @@ func applyImageUpdates(c *gin.Context) {
 	})
 }
 
-func getDockerHubDigest(repoTag string) (string, error) {
+func getDockerHubDigest(ctx context.Context, repoTag string) (string, error) {
 	name, tag := parseImageName(repoTag)
 	if name == "" {
 		return "", fmt.Errorf("invalid image")
@@ -2055,7 +2174,7 @@ func getDockerHubDigest(repoTag string) (string, error) {
 		fullRef = name + ":" + tag
 	}
 
-	cli, err := docker.NewDockerClient()
+	cli, err := docker.NewDockerClientWithContext(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -2087,7 +2206,7 @@ func getDockerHubDigest(repoTag string) (string, error) {
 		}
 	}
 
-	di, err := cli.DistributionInspect(context.Background(), fullRef, encoded)
+	di, err := cli.DistributionInspect(ctx, fullRef, encoded)
 	if err != nil {
 		return "", err
 	}
@@ -2147,11 +2266,17 @@ func registryCredentialForRepoTag(repoTag string) *registrycheck.Credential {
 // 任一来源 digest（含 index 子项展开）∈ 本地集合即"已最新"；全链失败回退 daemon
 // DistributionInspect 兜底（保底=今天行为）。
 func resolveRemoteImageDigestViaChain(ctx context.Context, repoTag string, localDigests []string, mirrors []string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	res, err := registryDigestResolver.Resolve(ctx, repoTag, registrycheck.Options{
 		Mirrors:      mirrors,
 		Credential:   imageRegistryCredential(repoTag),
 		LocalDigests: localDigests,
 	})
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
 	if err == nil {
 		logging.Debug("image remote digest resolved via registry chain",
 			"image", repoTag, "source", res.Source, "host", res.SourceHost,
@@ -2159,9 +2284,9 @@ func resolveRemoteImageDigestViaChain(ctx context.Context, repoTag string, local
 		return res.Digest, res.UpToDate, nil
 	}
 	logging.Debug("registry chain digest check failed, falling back to daemon inspect", "image", repoTag, "error", err)
-	digest, derr := daemonImageDigestFallback(repoTag)
+	digest, derr := daemonImageDigestFallback(ctx, repoTag)
 	if derr != nil {
-		return "", false, fmt.Errorf("registry 直连检查失败(%v)，daemon 兜底检查失败(%v)", err, derr)
+		return "", false, fmt.Errorf("registry 直连检查失败(%v)，daemon 兜底检查失败(%w)", err, derr)
 	}
 	logging.Debug("image remote digest resolved via daemon fallback", "image", repoTag, "source", "daemon", "digest", digest)
 	return digest, false, nil
@@ -2346,40 +2471,75 @@ func getBuildCache(c *gin.Context) {
 	var totalSize int64
 	activeCount := 0
 	for _, bc := range buildCache {
-		totalSize += bc.Size
+		if bc.Size >= 0 {
+			totalSize += bc.Size
+		}
 		if bc.InUse {
 			activeCount++
 		}
 	}
 
+	status := inventoryHTTPStatus(c)
+	var total any = totalSize
+	if status.UnknownSizes["build_cache"] > 0 {
+		total = nil
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"build_cache":  buildCache,
-		"total_size":   totalSize,
+		"read_status":  status,
+		"total_size":   total,
 		"count":        len(buildCache),
 		"active_count": activeCount,
 	})
 }
 
 func pruneBuildCache(c *gin.Context) {
-	dockerDiskDisplayCache.invalidate()
-	defer dockerDiskDisplayCache.invalidate()
+	opts, ok := bindBuildCachePruneOptions(c)
+	if !ok {
+		return
+	}
+	invalidateCleanupReadState()
+	defer invalidateCleanupReadState()
+	cleanupProgressiveState.mu.Lock()
+	cleanupProgressiveState.invalidStages["build_cache"] = true
+	delete(cleanupProgressiveState.inventory.Failures, "build_cache")
+	cleanupProgressiveState.mu.Unlock()
 	cli, ok := getDockerClient(c)
 	if !ok {
 		return
 	}
 	defer cli.Close()
 
+	executeBuildCachePrune(c, cli, opts)
+}
+
+// Empty bodies preserve the default prune options; supplied JSON must be one
+// complete document before any destructive Docker operation is attempted.
+func bindBuildCachePruneOptions(c *gin.Context) (types.BuildCachePruneOptions, bool) {
 	var req struct {
 		All         bool  `json:"all"`
 		KeepStorage int64 `json:"keep_storage"`
 	}
-	c.ShouldBindJSON(&req)
-
-	opts := types.BuildCachePruneOptions{
+	decoder := json.NewDecoder(c.Request.Body)
+	if err := decoder.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		respondError(c, http.StatusBadRequest, "无效的请求参数", err)
+		return types.BuildCachePruneOptions{}, false
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("请求体必须只包含一个 JSON 文档")
+		}
+		respondError(c, http.StatusBadRequest, "无效的请求参数", err)
+		return types.BuildCachePruneOptions{}, false
+	}
+	return types.BuildCachePruneOptions{
 		All:         req.All,
 		KeepStorage: req.KeepStorage,
-	}
+	}, true
+}
 
+func executeBuildCachePrune(c *gin.Context, cli *docker.Client, opts types.BuildCachePruneOptions) {
 	report, err := cli.BuildCachePrune(c.Request.Context(), opts)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "清理构建缓存失败", err)

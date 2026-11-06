@@ -15,6 +15,23 @@ const logTonePatterns = [
   ['info', /\b(?:info|notice|listening)\b|信息/i]
 ]
 
+const containerEventActions = {
+  create: '创建', start: '启动', stop: '停止', restart: '重启',
+  destroy: '销毁', delete: '删除', die: '退出', kill: '强制停止',
+  pause: '暂停', unpause: '恢复', oom: '内存不足',
+  rename: '重命名', update: '更新', exec_create: '创建终端', exec_start: '启动终端'
+}
+
+// Only localize the Docker event prefix. Names, image references and error details
+// after the first colon are evidence and must remain byte-for-byte unchanged.
+export function formatSystemEventMessage(value) {
+  const message = String(value ?? '')
+  return message.replace(/^container\s+([a-z_]+)(?=[:：])/i, (prefix, action) => {
+    const label = containerEventActions[action.toLowerCase()]
+    return label ? `容器${label}` : prefix
+  })
+}
+
 export function stripAnsi(value) {
   return String(value || '').replace(ansiPattern, '')
 }
@@ -112,6 +129,68 @@ export function parseLogEntry(value, receivedAt = new Date()) {
     text,
     tone: classifyLogLine(text)
   }
+}
+
+// Public (Full / Community): compact previews keep collection time and the
+// untouched message separately; timestamp removal is presentation-only.
+const previewTimestamp = String.raw`(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}[ T])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`
+const previewTimestampPrefix = new RegExp(`^(?:time=(?:"${previewTimestamp}"|'${previewTimestamp}'|${previewTimestamp})|\\[${previewTimestamp}\\]|${previewTimestamp})(?=\\s|$)\\s*`, 'i')
+
+function previewLogTone(text) {
+  const levels = { trace: 'debug', debug: 'debug', info: 'info', notice: 'info', warn: 'warning', warning: 'warning', error: 'error', err: 'error', fatal: 'error', panic: 'error', success: 'success' }
+  const match = text.match(/^(?:\[[^\]\r\n]+\]\s+)?(?:\[?(trace|debug|info|notice|warn|warning|error|err|fatal|panic|success)\b\]?|(?:level|severity)=["']?(trace|debug|info|notice|warn|warning|error|err|fatal|panic|success)\b)/i)
+  let level = match?.[1] || match?.[2]
+  if (text.startsWith('{')) {
+    try { const entry = JSON.parse(text); level = entry.level || entry.severity || level } catch { /* Plain output falls back to keyword classification. */ }
+  }
+  const declared = levels[String(level || '').toLowerCase()]
+  return typeof declared === 'string' ? declared : classifyLogLine(text)
+}
+
+export function parseLogPreviewEntry(value, receivedAt = new Date()) {
+  const rawText = stripAnsi(value).replace(/\r/g, '').trim()
+  let text = rawText
+  const serviceMatch = text.match(servicePrefixPattern)
+  const source = serviceMatch?.[1] || ''
+  if (serviceMatch) text = text.slice(serviceMatch[0].length)
+
+  const transportMatch = text.match(transportTimestampPattern)
+  const timestamp = transportMatch
+    ? formatLogTimestamp(parseTimestamp(transportMatch[1], receivedAt))
+    : ''
+  // Only remove leading metadata. Times after message text (next run, duration,
+  // request fields, etc.) remain part of the visible business message.
+  let prefix = ''
+  while (text) {
+    const match = text.match(previewTimestampPrefix)
+    if (match) {
+      text = text.slice(match[0].length)
+      continue
+    }
+    const label = !prefix && text.match(sourcePrefixPattern)
+    if (label && previewTimestampPrefix.test(text.slice(label[0].length))) {
+      prefix = `${label[0].trim()} `
+      text = text.slice(label[0].length)
+      continue
+    }
+    break
+  }
+  text = `${prefix}${text}`.trim()
+  return {
+    source,
+    timestamp: timestamp || formatLogTimestamp(receivedAt),
+    receivedAt: formatLogTimestamp(receivedAt),
+    rawText,
+    text,
+    tone: previewLogTone(text)
+  }
+}
+
+const previewSourcePalette = ['#FFFFFF', '#0A0A0A', '#FF5722', '#FFEB3B', '#FF77A8', '#FFC2D1', '#A0E7E5']
+
+export function logPreviewSourceStyle(index) {
+  const background = previewSourcePalette[index % previewSourcePalette.length]
+  return { backgroundColor: background, color: background === '#0A0A0A' ? '#FFFFFF' : '#0A0A0A' }
 }
 
 function escapeRegExp(value) {

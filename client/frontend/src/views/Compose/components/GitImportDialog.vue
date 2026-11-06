@@ -56,12 +56,13 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import Modal from '@/components/feedback/Modal.vue'
 import { compose } from '@edition/api'
 import { useUiStore } from '@/stores/ui.js'
 
 const props = defineProps({
+  operationScope: { type: Object, default: null },
   visible: { type: Boolean, default: false },
   existingNames: { type: Array, default: () => [] }
 })
@@ -81,6 +82,9 @@ const form = reactive({
   acceleratorUrl: ''
 })
 const submitting = ref(false)
+let dialogActive = true
+function isDialogActive() { return dialogActive && (props.operationScope?.isCurrent?.() ?? true) }
+onBeforeUnmount(() => { dialogActive = false })
 
 watch(() => props.visible, visible => {
   if (!visible) return
@@ -134,7 +138,7 @@ function validateForm() {
 }
 
 async function handleImport() {
-  if (submitting.value) return
+  if (!isDialogActive() || submitting.value) return
   const name = validateForm()
   if (!name) return
 
@@ -149,7 +153,7 @@ async function handleImport() {
         confirmText: '继续导入',
         cancelText: '取消'
       })
-      if (!confirmed) return
+      if (!isDialogActive() || !confirmed) return
     }
     const result = await compose.importGit({
       repoUrl: form.repoUrl,
@@ -158,15 +162,17 @@ async function handleImport() {
       acceleratorUrl: form.acceleratorUrl,
       overwrite
     })
+    if (!isDialogActive()) return
     if (!result?.taskId) {
       throw new Error('未获取到任务 ID')
     }
     emit('task-started', { name, taskId: String(result.taskId) })
     emit('update:visible', false)
   } catch (error) {
+    if (!isDialogActive()) return
     uiStore.toastError('Git 导入失败: ' + (error?.message || '未知错误'))
   } finally {
-    submitting.value = false
+    if (isDialogActive()) submitting.value = false
   }
 }
 
@@ -202,7 +208,7 @@ function handleClose() {
 }
 
 .required {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .form-input {
@@ -232,7 +238,7 @@ function handleClose() {
 }
 
 .dialog-btn {
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
   color: var(--text-secondary);
   background: var(--bg-secondary);
@@ -251,10 +257,13 @@ function handleClose() {
 }
 
 .dialog-btn.primary {
-  color: var(--text-inverse);
-  background: var(--color-primary-500);
-  border-color: var(--color-primary-500);
+  color: var(--action-primary-fg);
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
 }
+
+.dialog-btn.primary:hover:not(:disabled) { background: var(--action-primary-hover); }
+.dialog-btn.primary:active:not(:disabled) { background: var(--action-primary-active); }
 
 .form-input:focus {
   outline: none;

@@ -4,6 +4,8 @@ package settings
 
 import "strings"
 
+func addEditionAIBehaviorDefaults(map[string]any) {}
+
 func initEditionSettingsDefaults(insert func(string, string) error) error {
 	if err := insert("tutorial_rss_url", ""); err != nil {
 		return err

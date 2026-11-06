@@ -22,7 +22,7 @@
         <div class="menu-section">
           <div class="section-title">创建</div>
           <div class="menu-items">
-            <button class="menu-item" @click="handleAction('compose')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/compose')" @click="handleAction('compose')">
               <div class="item-icon secondary">
                 <DynamicIcon name="compose" :size="18" />
               </div>
@@ -32,7 +32,7 @@
               </div>
             </button>
             
-            <button class="menu-item" @click="handleAction('appstore')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/appstore')" @click="handleAction('appstore')">
               <div class="item-icon accent">
                 <DynamicIcon name="store" :size="18" />
               </div>
@@ -42,7 +42,7 @@
               </div>
             </button>
 
-            <button v-if="isFullEdition" class="menu-item" @click="handleAction('remote')">
+            <button v-if="isFullEdition" class="menu-item remote-item" @click="handleAction('remote')">
               <div class="item-icon primary">
                 <DynamicIcon name="server" :size="18" />
               </div>
@@ -59,28 +59,28 @@
         <div class="menu-section">
           <div class="section-title">导航</div>
           <div class="menu-items">
-            <button class="menu-item" @click="handleAction('containers')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/containers')" @click="handleAction('containers')">
               <div class="item-icon">
                 <DynamicIcon name="container" :size="18" />
               </div>
               <span class="item-label">容器列表</span>
             </button>
             
-            <button class="menu-item" @click="handleAction('images')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/images')" @click="handleAction('images')">
               <div class="item-icon">
                 <DynamicIcon name="image" :size="18" />
               </div>
               <span class="item-label">镜像管理</span>
             </button>
             
-            <button class="menu-item" @click="handleAction('volumes')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/volumes')" @click="handleAction('volumes')">
               <div class="item-icon">
                 <DynamicIcon name="database" :size="18" />
               </div>
               <span class="item-label">数据卷</span>
             </button>
             
-            <button class="menu-item" @click="handleAction('navigation')">
+            <button class="menu-item" :style="sidebarShortcutStyle('/navigation')" @click="handleAction('navigation')">
               <div class="item-icon">
                 <DynamicIcon name="navigation" :size="18" />
               </div>
@@ -123,6 +123,7 @@ import { useRouter } from 'vue-router'
 import DynamicIcon from '../ui/DynamicIcon.vue'
 import * as authApi from '@/api/auth.js'
 import { useUiStore } from '@/stores/ui.js'
+import { sidebarShortcutStyle } from '@/edition/sharedSidebarCatalog.js'
 
 const props = defineProps({
   visible: {
@@ -323,23 +324,25 @@ onUnmounted(() => {
 
 .menu-item:hover {
   background: var(--bg-secondary);
-  transform: translateX(2px);
 }
 
-/* P2: 菜单项 active 态 */
 .menu-item:active {
-  transform: scale(0.98);
-  background: var(--border-subtle);
+  background: var(--sidebar-selected);
   transition-duration: var(--motion-duration-micro);
+}
+
+.remote-item {
+  --shortcut-bg: var(--status-info-bg);
+  --shortcut-fg: var(--status-info-fg);
 }
 
 /* 退出登录项特殊样式 */
 .logout-item:hover {
-  background: var(--color-danger-50);
+  background: var(--status-danger-bg);
 }
 
 .logout-item:hover .item-label {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .item-icon {
@@ -349,29 +352,14 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  background: var(--shortcut-bg, var(--bg-tertiary));
+  color: var(--shortcut-fg, var(--text-secondary));
   flex-shrink: 0;
 }
 
-.item-icon.primary {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-.item-icon.secondary {
-  background: var(--color-secondary-100);
-  color: var(--color-secondary-600);
-}
-
-.item-icon.accent {
-  background: var(--color-accent-100);
-  color: var(--color-accent-600);
-}
-
 .item-icon.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .item-info {
@@ -417,7 +405,13 @@ onUnmounted(() => {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
+}
+
+.menu-item:focus-visible,
+.menu-close:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .menu-enter-active,

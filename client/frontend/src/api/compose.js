@@ -11,16 +11,19 @@ export const listCompose = (params = {}, options = {}) => {
   return get('/compose/list', params, options)
 }
 
-export const updateComposeMetadata = (name, data) => {
-  return put(`/compose/projects/${encodeURIComponent(name)}/metadata`, data)
+export const previewContainerMigration = (id, options = {}) => get(`/compose/containers/${encodeURIComponent(id)}/migration`, {}, options)
+export const migrateContainer = (id, data, options = {}) => post(`/compose/containers/${encodeURIComponent(id)}/migration`, data, options)
+
+export const updateComposeMetadata = (name, data, options = {}) => {
+  return put(`/compose/projects/${encodeURIComponent(name)}/metadata`, data, options)
 }
 
 export const listContainerRemarks = (options = {}) => {
   return get('/compose/container-remarks', {}, options)
 }
 
-export const updateContainerRemark = (name, data) => {
-  return put(`/compose/containers/${encodeURIComponent(name)}/remark`, data)
+export const updateContainerRemark = (name, data, options = {}) => {
+  return put(`/compose/containers/${encodeURIComponent(name)}/remark`, data, options)
 }
 
 /**
@@ -51,8 +54,8 @@ export const importComposeFromGit = (data) => {
   return post('/compose/import-git', data)
 }
 
-export const syncComposeFromGit = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/sync-git`)
+export const syncComposeFromGit = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/sync-git`, {}, options)
 }
 
 /**
@@ -60,8 +63,8 @@ export const syncComposeFromGit = (name) => {
  * @param {Object} params - 查询参数
  * @returns {Promise}
  */
-export const listComposeTasks = (params = {}) => {
-  return get('/compose/tasks', params)
+export const listComposeTasks = (params = {}, options = {}) => {
+  return get('/compose/tasks', params, options)
 }
 
 /**
@@ -78,8 +81,8 @@ export const cancelComposeTask = (id) => {
  * @param {string} id - 任务 ID
  * @returns {Promise}
  */
-export const getComposeTask = (id) => {
-  return get(`/compose/tasks/${id}`)
+export const getComposeTask = (id, options = {}, params = {}) => {
+  return get(`/compose/tasks/${encodeURIComponent(id)}`, params, options)
 }
 
 /**
@@ -100,6 +103,9 @@ const composeActionQuery = (params = {}) => {
   if (params.rebuild || params.noCache || params.forceRebuild) {
     query.append('rebuild', 'true')
   }
+  if (params.autoStart === true) {
+    query.append('autoStart', 'true')
+  }
   const queryString = query.toString()
   return queryString ? `?${queryString}` : ''
 }
@@ -109,12 +115,12 @@ const composeActionQuery = (params = {}) => {
  * @param {string} name - 项目名称
  * @returns {Promise}
  */
-export const startCompose = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/start`)
+export const startCompose = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/start`, {}, options)
 }
 
-export const startComposeTask = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/start/tasks`)
+export const startComposeTask = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/start/tasks`, {}, options)
 }
 
 /**
@@ -122,12 +128,12 @@ export const startComposeTask = (name) => {
  * @param {string} name - 项目名称
  * @returns {Promise}
  */
-export const stopCompose = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/stop`)
+export const stopCompose = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/stop`, {}, options)
 }
 
-export const stopComposeTask = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/stop/tasks`)
+export const stopComposeTask = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/stop/tasks`, {}, options)
 }
 
 /**
@@ -135,8 +141,8 @@ export const stopComposeTask = (name) => {
  * @param {string} name - 项目名称
  * @returns {Promise} 任务响应 { taskId, project, type }
  */
-export const forceStopCompose = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/kill/tasks`)
+export const forceStopCompose = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/kill/tasks`, {}, options)
 }
 
 /**
@@ -144,12 +150,12 @@ export const forceStopCompose = (name) => {
  * @param {string} name - 项目名称
  * @returns {Promise}
  */
-export const restartCompose = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/restart`)
+export const restartCompose = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/restart`, {}, options)
 }
 
-export const restartComposeTask = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/restart/tasks`)
+export const restartComposeTask = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/restart/tasks`, {}, options)
 }
 
 /**
@@ -174,7 +180,7 @@ export const updateComposeTask = (name, params = {}) => {
 }
 
 /**
- * 更新 Compose 项目 SSE 流（拉取最新镜像并 create，不自动启动）
+ * 更新 Compose 项目 SSE 流（默认保持更新前的运行状态）
  * 使用和老版本一样的 /update/events 端点
  * @param {string} name - 项目名称
  * @param {Object} params - 参数 { forcePull: boolean, onLog: function, onError: function }
@@ -199,10 +205,6 @@ export const updateComposeStream = (name, params = {}) => {
   const eventSource = new EventSource(urlWithParams)
   let hasReceivedMessage = false
   let hasError = false
-  
-  eventSource.onopen = () => {
-    console.log('[updateComposeStream] SSE 连接已打开')
-  }
   
   eventSource.onmessage = (event) => {
     hasReceivedMessage = true
@@ -237,20 +239,20 @@ export const updateComposeStream = (name, params = {}) => {
  * @param {string} name - 项目名称
  * @returns {Promise}
  */
-export const removeCompose = (name) => {
-  return del(`/compose/remove/${encodeURIComponent(name)}`)
+export const removeCompose = (name, options = {}) => {
+  return del(`/compose/remove/${encodeURIComponent(name)}`, options)
 }
 
-export const removeComposeTask = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/remove/tasks`)
+export const removeComposeTask = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/remove/tasks`, {}, options)
 }
 
-export const getComposeDestroyPreview = (name) => {
-  return get(`/compose/${encodeURIComponent(name)}/destroy-preview`)
+export const getComposeDestroyPreview = (name, options = {}) => {
+  return get(`/compose/${encodeURIComponent(name)}/destroy-preview`, {}, options)
 }
 
-export const destroyComposeTask = (name, fingerprint, selected) => {
-  return post(`/compose/${encodeURIComponent(name)}/destroy/tasks`, { fingerprint, selected })
+export const destroyComposeTask = (name, fingerprint, selected, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/destroy/tasks`, { fingerprint, selected }, options)
 }
 
 /**
@@ -258,12 +260,12 @@ export const destroyComposeTask = (name, fingerprint, selected) => {
  * @param {string} name - 项目名称
  * @returns {Promise}
  */
-export const downCompose = (name) => {
-  return del(`/compose/${encodeURIComponent(name)}/down`)
+export const downCompose = (name, options = {}) => {
+  return del(`/compose/${encodeURIComponent(name)}/down`, options)
 }
 
-export const downComposeTask = (name) => {
-  return post(`/compose/${encodeURIComponent(name)}/down/tasks`)
+export const downComposeTask = (name, options = {}) => {
+  return post(`/compose/${encodeURIComponent(name)}/down/tasks`, {}, options)
 }
 
 /**
@@ -335,6 +337,8 @@ export const restoreComposeHistory = (name, historyId, data) => {
 
 // 默认导出
 export default {
+  previewContainerMigration,
+  migrateContainer,
   list: listCompose,
   updateMetadata: updateComposeMetadata,
   listContainerRemarks,

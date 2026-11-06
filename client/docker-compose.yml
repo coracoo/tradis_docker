@@ -2,7 +2,7 @@
 # 社区版请使用 docker-compose.community.yml，两个版本使用独立安装目录。
 services:
   tradis:
-    image: coracoo/tradis:latest
+    image: ${TRADIS_IMAGE:-coracoo/tradis:latest}
     container_name: tradis
     restart: unless-stopped
     network_mode: host
@@ -11,12 +11,19 @@ services:
       BACKEND_PORT: ${TRADIS_PORT:-8080}
       GIN_MODE: release
       JWT_SECRET: ${JWT_SECRET:?请设置至少 32 字符的随机密钥}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请设置管理员初始密码}
+      # 首次安装必填；升级使用原 data 中的管理员，不重新设置密码。
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       PROJECT_ROOT: ${PROJECT_ROOT:?请设置宿主机项目绝对路径}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
       CLOUDFLARE_SPEED_TEST: ${CLOUDFLARE_SPEED_TEST:-false}
-      # 仅在启用远程设备时设置监听地址和可被 Agent 访问的地址。
+      TRADIS_STORAGE_PROBE_IMAGE: ${TRADIS_STORAGE_PROBE_IMAGE:-}
+      TRADIS_STORAGE_PROBE_UID: ${TRADIS_STORAGE_PROBE_UID:-1000}
+      TRADIS_STORAGE_PROBE_GID: ${TRADIS_STORAGE_PROBE_GID:-1000}
+      # 可选：远程接入监听地址，例如 0.0.0.0:33336；与下项同时设置才启用。
+      # 监听端口独立于面板端口；host 网络无需映射，桥接网络须另加端口映射。
       TRADIS_REMOTE_AGENT_BIND: ${TRADIS_REMOTE_AGENT_BIND:-}
+      # 目标 NAS 可访问的主面板地址，例如 wss://192.168.2.136:33336/agent，必须使用 wss。
+      # 在同目录 .env 中填写实际值；列表格式应为 - KEY=value，不要写成 - KEY="value"。
       TRADIS_REMOTE_AGENT_PUBLIC_URL: ${TRADIS_REMOTE_AGENT_PUBLIC_URL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

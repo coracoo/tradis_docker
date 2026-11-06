@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"dockerpanel/backend/pkg/aihttp"
+	"dockerpanel/backend/pkg/logging"
 	"dockerpanel/backend/pkg/settings"
 	"errors"
 	"strings"
@@ -11,9 +12,22 @@ import (
 
 var waitForNavigationAIBackfillForDiscovery = waitForNavigationAIBackfill
 var runNavigationAIBackfillForDiscovery = RunNavigationAIBackfillContext
+
+type navigationAIProtocolContextKey struct{}
+
 var runNavigationAIRequest = func(ctx context.Context, baseURL, apiKey string, payload any) (*aihttp.Result, error) {
-	return aihttp.New(aihttp.UtilityPolicy()).ChatCompletions(ctx, baseURL, apiKey, payload)
+	protocol, _ := ctx.Value(navigationAIProtocolContextKey{}).(string)
+	return aihttp.New(aihttp.UtilityPolicy()).WithProtocol(protocol).ChatCompletions(ctx, baseURL, apiKey, payload)
 }
+
+func editionNavigationAIEndpointForProtocol(baseURL, protocol string) string {
+	endpoint, _ := aihttp.CompletionURL(baseURL, protocol)
+	return endpoint
+}
+func navigationAIProtocolContext(ctx context.Context, protocol string) context.Context {
+	return context.WithValue(ctx, navigationAIProtocolContextKey{}, protocol)
+}
+
 var beforeNavigationAIUpdate = func(context.Context) {}
 var scheduleNavigationAIEnrichment = func(navID int, labels map[string]string, image string, s settings.Settings, force bool) {
 	go aiEnrichNavigationItemContext(withNavNotifySuppressed(context.Background()), navID, labels, image, s, force)
@@ -91,10 +105,20 @@ func editionBeforeNavigationAIUpdate(ctx context.Context) {
 }
 
 func navigationAIConfigurationFor(s settings.Settings) navigationAIConfiguration {
+	return navigationAIConfigurationForContext(context.Background(), s)
+}
+
+func navigationAIConfigurationForContext(ctx context.Context, s settings.Settings) navigationAIConfiguration {
+	s, key, err := settings.ResolveAISettingsConnection(ctx, s)
+	if err != nil {
+		logging.Warn("AI navigation configuration unavailable", "code", "ai_configuration_unavailable")
+		return navigationAIConfiguration{}
+	}
 	return navigationAIConfiguration{
 		Enabled:             s.AiEnabled,
-		APIKey:              settings.GetAIAPIKey(),
+		APIKey:              key,
 		BaseURL:             strings.TrimSpace(s.AiBaseUrl),
+		Protocol:            settings.EffectiveAIProtocol(s),
 		Model:               settings.EffectiveAIUtilityModel(s),
 		Temperature:         s.AiTemperature,
 		AllowCreateCategory: s.AiAllowCreateCategory,

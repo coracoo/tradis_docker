@@ -13,16 +13,18 @@ type categoryDefinition struct {
 	key             Category
 	label           string
 	risk            Risk
+	recommendation  Recommendation
+	reason          string
 	defaultSelected bool
 }
 
 var categoryDefinitions = []categoryDefinition{
-	{key: CategoryBuildCache, label: "构建缓存", risk: RiskLow, defaultSelected: true},
-	{key: CategoryDanglingImage, label: "悬空镜像", risk: RiskLow, defaultSelected: true},
-	{key: CategoryUnusedImage, label: "未使用镜像", risk: RiskMedium},
-	{key: CategoryStoppedContainer, label: "已停止容器", risk: RiskMedium},
-	{key: CategoryUnusedNetwork, label: "未使用网络", risk: RiskLow, defaultSelected: true},
-	{key: CategoryUnusedVolume, label: "未使用数据卷", risk: RiskHigh},
+	{key: CategoryBuildCache, label: "构建缓存", risk: RiskLow, recommendation: RecommendationClean, reason: "用于加速再次构建，需要时可重新生成。", defaultSelected: true},
+	{key: CategoryDanglingImage, label: "悬空镜像", risk: RiskLow, recommendation: RecommendationClean, reason: "无标签且未被容器引用，通常可清理。", defaultSelected: true},
+	{key: CategoryUnusedImage, label: "未使用镜像", risk: RiskMedium, recommendation: RecommendationOptional, reason: "可能用于版本回退或后续启动，按需清理。"},
+	{key: CategoryUnusedVolume, label: "未使用数据卷", risk: RiskHigh, recommendation: RecommendationOptional, reason: "未被容器引用，是否保留取决于其中的数据。"},
+	{key: CategoryStoppedContainer, label: "已停止容器", risk: RiskMedium, recommendation: RecommendationKeep, reason: "保留了容器配置和可写层，可能仍需再次启动。"},
+	{key: CategoryUnusedNetwork, label: "未使用网络", risk: RiskLow, recommendation: RecommendationKeep, reason: "占用空间很少，可能供后续容器或 Compose 项目复用。"},
 }
 
 func Evaluate(snapshot Snapshot) Evaluation {
@@ -176,12 +178,14 @@ func buildEvaluation(evaluatedAt time.Time, itemsByCategory map[Category][]Item)
 			return items[i].Name < items[j].Name
 		})
 		category := CategoryEvaluation{
-			Key:             definition.key,
-			Label:           definition.label,
-			Risk:            definition.risk,
-			DefaultSelected: definition.defaultSelected,
-			Count:           len(items),
-			Items:           items,
+			Key:                  definition.key,
+			Label:                definition.label,
+			Risk:                 definition.risk,
+			Recommendation:       definition.recommendation,
+			RecommendationReason: definition.reason,
+			DefaultSelected:      definition.defaultSelected,
+			Count:                len(items),
+			Items:                items,
 		}
 		for _, item := range items {
 			evaluation.Summary.CandidateCount++

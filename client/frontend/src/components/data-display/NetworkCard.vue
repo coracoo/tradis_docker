@@ -1,5 +1,6 @@
 <template>
   <div class="network-card" :class="{ 'network-card-system': isSystem, 'is-selected': selected }" @click="$emit('select')">
+    <slot name="selection" />
     <!-- 名称 -->
     <div class="card-header">
       <h3 class="network-name" :title="network.Name">{{ network.Name }}</h3>
@@ -19,7 +20,7 @@
     <div class="network-info">
       <div class="info-row">
         <span class="info-label">类型</span>
-        <span class="info-value">{{ network.Driver || 'bridge' }}</span>
+        <span class="info-value network-driver-badge" :data-resource-badge="isSystem ? 'builtin-network' : undefined">{{ network.Driver || (network.Name === 'none' ? 'null' : network.Name === 'host' ? 'host' : 'bridge') }}</span>
       </div>
       <div class="info-row">
         <span class="info-label">子网</span>
@@ -33,10 +34,12 @@
     </div>
 
     <!-- 操作按钮 -->
-    <div class="card-actions" data-remote-write>
+    <ResourceRowActions variant="card" class="card-actions" data-remote-write>
       <button 
         v-if="!isSystem"
         class="action-btn info"
+        title="编辑"
+        data-resource-action="edit"
         @click.stop="$emit('edit')"
       >
         <DynamicIcon name="edit" :size="14" />
@@ -44,19 +47,21 @@
       <button 
         v-if="!isSystem"
         class="action-btn danger"
+        data-resource-action="remove"
         :disabled="containerCount > 0"
         :title="containerCount > 0 ? '有容器使用，无法删除' : '删除'"
         @click.stop="$emit('remove')"
       >
-        <DynamicIcon name="trash-2" :size="14" />
+        <DynamicIcon name="delete" :size="14" />
       </button>
-    </div>
+    </ResourceRowActions>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 
 const props = defineProps({
   network: {
@@ -103,10 +108,12 @@ const containerNames = computed(() => {
 </script>
 
 <style scoped>
+.network-driver-badge[data-resource-badge] { padding: 3px 8px; border-radius: var(--radius-sm); font-size: 12px; }
 .network-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -119,9 +126,9 @@ const containerNames = computed(() => {
 }
 
 .network-card:hover {
-  border-color: var(--border-medium);
+  border-color: var(--border-default);
   transform: none;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 .network-card:active {
@@ -130,7 +137,7 @@ const containerNames = computed(() => {
 }
 
 .network-card-system {
-  background: linear-gradient(135deg, var(--bg-elevated) 0%, var(--color-warning-500-10) 100%);
+  background: var(--bg-elevated);
 }
 
 /* 头部 */
@@ -139,7 +146,7 @@ const containerNames = computed(() => {
 }
 
 .network-name {
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -161,13 +168,13 @@ const containerNames = computed(() => {
   display: inline-block;
   padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
 }
 
 .status-badge.system {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  background: var(--status-neutral-bg);
+  color: var(--status-neutral-fg);
 }
 
 .status-badge.unused {
@@ -191,14 +198,14 @@ const containerNames = computed(() => {
 }
 
 .info-label {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .info-value {
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
 }
 
@@ -211,89 +218,14 @@ const containerNames = computed(() => {
 }
 
 .container-count {
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   margin-left: auto;
 }
 
 .container-count.has-containers {
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
   font-weight: 500;
 }
 
-/* 操作按钮 */
-.card-actions {
-  display: flex;
-  gap: 6px;
-  padding-top: 8px;
-  padding-bottom: 2px;
-  margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.action-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: var(--bg-tertiary);
-  border: none;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-/* 查看/编辑 - 浅蓝色 */
-.action-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-.action-btn.info svg {
-  stroke: var(--color-primary-600);
-}
-
-.action-btn.info:hover {
-  background: var(--color-primary-200);
-  color: var(--color-primary-800);
-}
-
-.action-btn.info:hover svg {
-  stroke: var(--color-primary-700);
-}
-
-/* 删除 - 粉红色 */
-.action-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-
-.action-btn.danger svg {
-  stroke: var(--color-danger-600);
-}
-
-.action-btn.danger:hover:not(:disabled) {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.action-btn.danger:hover:not(:disabled) svg {
-  stroke: var(--color-danger-700);
-}
-
-.action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.action-btn svg {
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
 </style>

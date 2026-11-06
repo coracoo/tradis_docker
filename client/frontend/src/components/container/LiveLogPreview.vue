@@ -4,7 +4,7 @@
       <p class="section-label">{{ title }}</p>
       <div class="live-log-header-actions">
         <span v-if="source?.running" class="live-log-status" :class="`is-${connectionState}`">
-          <i></i>
+          <StatusIndicator :status="indicatorStatus" />
           {{ connectionLabel }}
         </span>
         <button
@@ -25,12 +25,13 @@
         v-for="line in logLines"
         :key="line.id"
         :class="`is-${line.tone}`"
-        :style="lineSourceStyle(line)"
         :title="lineTooltip(line)"
+        tabindex="0"
+        aria-keyshortcuts="Control+C Meta+C"
+        @keydown="copyLogLine($event, line)"
       >
-        <b :title="line.service" :style="lineSourceLabelStyle(line)">{{ line.service }}</b>
-        <time :datetime="line.timestamp" :title="line.timestamp">{{ formatLogTime(line.timestamp) }}</time>
-        <code :title="line.text" v-html="renderLogLineHtml(line.text)"></code>
+        <b class="live-log-source" :aria-label="line.service" :style="logPreviewSourceStyle(line.sourceIndex)">{{ line.sourceIndex + 1 }}</b>
+        <code>{{ line.text }}</code>
       </li>
     </ol>
   </section>
@@ -39,8 +40,10 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { buildApiUrl } from '@/utils/request.js'
-import { formatLogTime, parseLogEntry, renderLogLineHtml, sourceColors, stripAnsi } from '@/utils/logPresentation.js'
+import { copyToClipboard } from '@/utils/helpers.js'
+import { parseLogPreviewEntry, logPreviewSourceStyle } from '@/utils/logPresentation.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
 import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 
 const props = defineProps({
@@ -73,6 +76,7 @@ const connectionState = ref('idle')
 const streamMessage = ref('')
 let eventSource = null
 let sequence = 0
+const sourceIndexes = new Map()
 const { environmentId, isRemoteEnvironment } = useEnvironmentContext()
 
 const streamSignature = computed(() => [
@@ -82,6 +86,9 @@ const streamSignature = computed(() => [
   props.tail,
 	environmentId.value
 ].join('|'))
+
+// A transient stream error retries; a failed stream has exhausted recovery.
+const indicatorStatus = computed(() => ({ live: 'connected', error: 'reconnecting', failed: 'failed', ended: 'stopped' }[connectionState.value] || 'connecting'))
 
 const connectionLabel = computed(() => {
   if (connectionState.value === 'live') return '实时'
@@ -107,38 +114,41 @@ function disconnect() {
 }
 
 function parseLogLine(raw) {
-  const entry = parseLogEntry(raw, new Date())
+  const entry = parseLogPreviewEntry(raw, new Date())
+  const sourceKey = entry.source || String(props.source?.label || props.source?.id || 'container')
+  const sourceLabel = props.source?.sourceLabels?.[sourceKey]
+  const service = sourceLabel?.label || sourceKey
+  if (!sourceIndexes.has(sourceKey)) sourceIndexes.set(sourceKey, sourceIndexes.size)
   return {
-    service: entry.source || String(props.source?.label || props.source?.id || 'service'),
-    text: entry.text,
-    timestamp: entry.timestamp,
-    tone: entry.tone
+    ...entry,
+    service,
+    isServiceGroup: Boolean(sourceLabel?.isService),
+    sourceIndex: sourceIndexes.get(sourceKey)
   }
 }
 
 function prependLog(raw) {
   const parsed = parseLogLine(raw)
-  if (!parsed.text) return
+  if (!parsed.rawText) return
   sequence += 1
   logLines.value = [{ id: sequence, ...parsed }, ...logLines.value].slice(0, props.maxLines)
   connectionState.value = 'live'
 }
 
 function lineTooltip(line) {
-  return [line.service, line.timestamp, stripAnsi(line.text)].filter(Boolean).join('  ')
+  const source = line.isServiceGroup ? `服务：${line.source}\n对应容器：${line.service}` : `容器：${line.service}`
+  return [source, `记录时间：${line.timestamp}`, line.text].join('\n')
 }
 
-// Compose 多容器日志用服务色做底色区分来源；error/warning 行保留原有的警示底色
-function lineSourceStyle(line) {
-  const colors = sourceColors(line?.source)
-  if (!colors || line?.tone === 'error' || line?.tone === 'warning') return null
-  return { background: colors.tint }
-}
-
-function lineSourceLabelStyle(line) {
-  const colors = sourceColors(line?.source)
-  if (!colors) return null
-  return { color: colors.label }
+async function copyLogLine(event, line) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'c') return
+  // Preserve native copying when the user has selected text anywhere on the page.
+  if (window.getSelection()?.toString()) return
+  event.preventDefault()
+  const target = event.currentTarget
+  await copyToClipboard(line.rawText)
+  // The HTTP/LAN clipboard fallback temporarily focuses its textarea.
+  if (document.activeElement === document.body && target?.isConnected) target.focus({ preventScroll: true })
 }
 
 function connect() {
@@ -146,6 +156,7 @@ function connect() {
   logLines.value = []
   streamMessage.value = ''
   sequence = 0
+  sourceIndexes.clear()
 
   const source = props.source
   if (!source?.running || !source.id || typeof EventSource === 'undefined') {
@@ -226,14 +237,14 @@ onBeforeUnmount(disconnect)
 
 .live-log-expand:hover {
   border-color: var(--color-primary-300);
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   background: var(--color-primary-50);
 }
 
 .section-label {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -243,29 +254,21 @@ onBeforeUnmount(disconnect)
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--text-tertiary);
-  font-size: 0.625rem;
-  font-weight: 700;
-}
-
-.live-log-status i {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
+  color: var(--status-info-fg);
+  font-size: var(--text-meta-size);
+  font-weight: 500;
 }
 
 .live-log-status.is-live {
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 
 .live-log-status.is-error {
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 .live-log-status.is-failed {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .live-log-status.is-ended {
@@ -278,13 +281,13 @@ onBeforeUnmount(disconnect)
   flex: 1 1 auto;
   min-height: 108px;
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 .live-log-list {
   display: grid;
   align-content: start;
-  gap: 7px;
+  gap: 2px;
   flex: 1 1 auto;
   min-height: 0;
   margin: 10px 0 0;
@@ -295,59 +298,45 @@ onBeforeUnmount(disconnect)
 
 .live-log-list li {
   display: grid;
-  grid-template-columns: minmax(58px, 76px) 62px minmax(0, 1fr);
-  align-items: start;
-  gap: 8px;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  padding: 2px 5px;
-  border-left: 2px solid transparent;
-  border-radius: 3px;
+  padding: 1px 0;
 }
 
-.live-log-list b,
-.live-log-list time {
+.live-log-list li:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: -1px;
+}
+
+.live-log-source {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
   overflow: hidden;
   font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: 0.6875rem;
+  font-size: 12px;
+  font-weight: 700;
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .live-log-list code {
-  overflow: visible;
+  overflow: hidden;
   min-width: 0;
   color: var(--text-secondary);
   font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: 0.6875rem;
+  font-size: 12px;
   line-height: 1.45;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  text-overflow: ellipsis;
+  white-space: pre;
 }
-
-.live-log-list time {
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.live-log-list b {
-  color: var(--color-success-700);
-  font-weight: 700;
-}
-
-.live-log-list li.is-error {
-  border-left-color: var(--color-danger-500);
-  background: color-mix(in srgb, var(--color-danger-500) 6%, transparent);
-}
-
-.live-log-list li.is-warning {
-  border-left-color: var(--color-warning-500);
-  background: color-mix(in srgb, var(--color-warning-500) 6%, transparent);
-}
-
-.live-log-list li.is-success { border-left-color: var(--color-success-500); }
-.live-log-list li.is-info { border-left-color: var(--color-info-500); }
-.live-log-list li.is-debug { border-left-color: var(--text-tertiary); }
 
 .live-log-list li.is-error code {
   color: color-mix(in srgb, var(--text-primary) 72%, var(--color-danger-500));
@@ -357,13 +346,7 @@ onBeforeUnmount(disconnect)
   color: color-mix(in srgb, var(--text-primary) 76%, var(--color-warning-500));
 }
 
-.live-log-list :deep(.log-token-source) {
-  color: var(--color-primary-600);
-  font-weight: 700;
-}
-
-.live-log-list :deep(.log-token-time) {
-  color: color-mix(in srgb, var(--text-secondary) 64%, var(--color-info-500));
-  font-variant-numeric: tabular-nums;
-}
+.live-log-list li.is-success code { color: var(--status-success-fg); }
+.live-log-list li.is-info code { color: var(--status-info-fg); }
+.live-log-list li.is-debug code { color: var(--text-tertiary); }
 </style>

@@ -3,7 +3,6 @@ package api // 必须声明包名
 
 import (
 	"context"
-	"dockerpanel/backend/pkg/config"
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/docker"
 	"dockerpanel/backend/pkg/system"
@@ -58,21 +57,12 @@ func respondErrorWithCode(c *gin.Context, status int, code, message string, err 
 	if code == "" {
 		code = errorCodeFromStatus(status)
 	}
-	details := ""
-	if err != nil && !config.IsProduction() {
-		details = err.Error()
-	}
-	errorText := message
-	if details != "" {
-		errorText = fmt.Sprintf("%s: %s", message, details)
-	}
+	// HTTP errors are a user-facing contract in every build mode. Internal
+	// transport/SQL errors can contain credentials and stay off the wire.
 	payload := gin.H{
 		"code":    code,
 		"message": message,
-		"error":   errorText,
-	}
-	if details != "" {
-		payload["details"] = details
+		"error":   message,
 	}
 	c.JSON(status, payload)
 }
@@ -112,6 +102,7 @@ func getDockerClientSSE(c *gin.Context) (*docker.Client, bool) {
 // 路由注册需导出的函数
 func RegisterContainerRoutes(r *gin.RouterGroup) {
 	group := r.Group("/containers")
+	group.Use(containerMutationLease)
 	{
 		group.GET("", ListContainers)
 		group.GET("/tasks/:taskId", getContainerUpdateTask)
@@ -140,6 +131,12 @@ func RegisterContainerRoutes(r *gin.RouterGroup) {
 
 // 清理停止的容器
 func pruneContainers(c *gin.Context) {
+	release, acquired := acquireContainerCleanupLease()
+	if !acquired {
+		respondError(c, http.StatusConflict, "容器正在迁移或等待恢复，暂不能清理", nil)
+		return
+	}
+	defer release()
 	selfID, selfName, _, _ := getSelfIdentity()
 	if selfID != "" || selfName != "" {
 		respondError(c, http.StatusForbidden, "容器化部署模式下，禁止执行全局清理操作", nil)
@@ -195,6 +192,11 @@ func ListContainers(c *gin.Context) {
 		updateTTL = 30 * time.Second
 	}
 	updateMap, unavailableMap, updateImageIDs := getCachedImageUpdateMaps(updateTTL)
+	capturedAt := time.Now()
+	// Local read provenance is shared by Full and Community, independently of
+	// the edition-specific remote transport.
+	c.Header("X-Tradis-Read-Captured-At", capturedAt.UTC().Format(time.RFC3339Nano))
+	c.Header("X-Tradis-Read-Cache", "live")
 
 	inspectConcurrency := 8
 	inspectRunningOnly := false
@@ -203,6 +205,11 @@ func ListContainers(c *gin.Context) {
 		inspectConcurrency = 4
 		inspectRunningOnly = true
 	case system.LoadLevelCritical:
+		inspectConcurrency = 0
+	}
+	// Summary consumers already have lifecycle, ports and Compose labels from
+	// ContainerList. Detail endpoints remain authoritative and on demand.
+	if c.Query("brief") == "true" || c.Query("brief") == "1" {
 		inspectConcurrency = 0
 	}
 
@@ -473,12 +480,11 @@ func getContainerStats(c *gin.Context) {
 	}
 
 	// 计算CPU使用率
-	cpuDelta := float64(statsJSON.CPUStats.CPUUsage.TotalUsage - statsJSON.PreCPUStats.CPUUsage.TotalUsage)
-	systemDelta := float64(statsJSON.CPUStats.SystemUsage - statsJSON.PreCPUStats.SystemUsage)
-	cpuPercent := 0.0
-	if systemDelta > 0 && cpuDelta > 0 {
-		cpuPercent = (cpuDelta / systemDelta) * float64(len(statsJSON.CPUStats.CPUUsage.PercpuUsage)) * 100.0
-	}
+	cpuPercent, cpuReady := containerCPUReading(
+		statsJSON.CPUStats.CPUUsage.TotalUsage, statsJSON.PreCPUStats.CPUUsage.TotalUsage,
+		statsJSON.CPUStats.SystemUsage, statsJSON.PreCPUStats.SystemUsage,
+		statsJSON.CPUStats.OnlineCPUs, len(statsJSON.CPUStats.CPUUsage.PercpuUsage),
+	)
 
 	// 计算内存
 	memoryUsage := float64(statsJSON.MemoryStats.Usage)
@@ -496,13 +502,14 @@ func getContainerStats(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"cpu_percent":    cpuPercent,
-		"memory_usage":   memoryUsage,
-		"memory_limit":   memoryLimit,
-		"memory_percent": memoryPercent,
-		"net_rx_bytes":   rxBytes,
-		"net_tx_bytes":   txBytes,
-		"timestamp":      time.Now().Unix(),
+		"cpu_percent":      cpuPercent,
+		"cpu_sample_ready": cpuReady,
+		"memory_usage":     memoryUsage,
+		"memory_limit":     memoryLimit,
+		"memory_percent":   memoryPercent,
+		"net_rx_bytes":     rxBytes,
+		"net_tx_bytes":     txBytes,
+		"timestamp":        time.Now().Unix(),
 	})
 }
 
@@ -560,12 +567,11 @@ func streamContainerStats(c *gin.Context) {
 			return
 		}
 
-		cpuDelta := float64(statsJSON.CPUStats.CPUUsage.TotalUsage - statsJSON.PreCPUStats.CPUUsage.TotalUsage)
-		systemDelta := float64(statsJSON.CPUStats.SystemUsage - statsJSON.PreCPUStats.SystemUsage)
-		cpuPercent := 0.0
-		if systemDelta > 0 && cpuDelta > 0 {
-			cpuPercent = (cpuDelta / systemDelta) * float64(len(statsJSON.CPUStats.CPUUsage.PercpuUsage)) * 100.0
-		}
+		cpuPercent, cpuReady := containerCPUReading(
+			statsJSON.CPUStats.CPUUsage.TotalUsage, statsJSON.PreCPUStats.CPUUsage.TotalUsage,
+			statsJSON.CPUStats.SystemUsage, statsJSON.PreCPUStats.SystemUsage,
+			statsJSON.CPUStats.OnlineCPUs, len(statsJSON.CPUStats.CPUUsage.PercpuUsage),
+		)
 
 		memoryUsage := float64(statsJSON.MemoryStats.Usage)
 		memoryLimit := float64(statsJSON.MemoryStats.Limit)
@@ -605,15 +611,16 @@ func streamContainerStats(c *gin.Context) {
 		prevTime = now
 
 		payload := map[string]interface{}{
-			"cpu_percent":    cpuPercent,
-			"memory_usage":   memoryUsage,
-			"memory_limit":   memoryLimit,
-			"memory_percent": memoryPercent,
-			"net_rx_bytes":   rxBytes,
-			"net_tx_bytes":   txBytes,
-			"up_rate":        upRate,
-			"down_rate":      downRate,
-			"timestamp":      now.Unix(),
+			"cpu_percent":      cpuPercent,
+			"cpu_sample_ready": cpuReady,
+			"memory_usage":     memoryUsage,
+			"memory_limit":     memoryLimit,
+			"memory_percent":   memoryPercent,
+			"net_rx_bytes":     rxBytes,
+			"net_tx_bytes":     txBytes,
+			"up_rate":          upRate,
+			"down_rate":        downRate,
+			"timestamp":        now.Unix(),
 		}
 
 		b, _ := json.Marshal(payload)
@@ -1316,10 +1323,14 @@ func startContainerUpdateTask(c *gin.Context) {
 	}
 
 	pull := shouldPullBeforeContainerRecreate(c.Query("pull"))
-	go func() {
+	if !launchLocalTask(taskID, 30*time.Minute, func(ctx context.Context) {
 		defer release()
-		runContainerUpdateTask(taskID, id, pull)
-	}()
+		runContainerUpdateTaskWithContext(ctx, taskID, id, pull)
+	}) {
+		release()
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusAccepted, gin.H{
 		"message": "容器更新任务已提交",
@@ -1342,6 +1353,12 @@ func clearImageUpdateRecordsAfterContainerRecreate(pull bool, imageRef string) {
 }
 
 func runContainerUpdateTask(taskID string, id string, pull bool) {
+	ctx, cancel := context.WithTimeout(resourceReadContext(), 30*time.Minute)
+	defer cancel()
+	runContainerUpdateTaskWithContext(ctx, taskID, id, pull)
+}
+
+func runContainerUpdateTaskWithContext(ctx context.Context, taskID string, id string, pull bool) {
 	seq := int64(0)
 	appendLog := func(raw string) {
 		seq++
@@ -1355,8 +1372,6 @@ func runContainerUpdateTask(taskID string, id string, pull bool) {
 	cli, err := docker.NewDockerClient()
 	if err == nil {
 		defer cli.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
 		if details, inspectErr := cli.ContainerInspect(ctx, id); inspectErr == nil {
 			containerName = strings.TrimPrefix(strings.TrimSpace(details.Name), "/")
 			if details.Config != nil {
@@ -1496,6 +1511,25 @@ func runContainerRecreate(ctx context.Context, cli containerRecreateClient, id s
 		send(fmt.Sprintf("error: 重命名容器失败: %v", err))
 		return err
 	}
+	rollback := func(replacementID string) {
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if replacementID != "" {
+			if err := cli.ContainerRemove(recoveryCtx, replacementID, types.ContainerRemoveOptions{Force: true}); err != nil {
+				send("error: 回滚未完成，请检查保留的原容器")
+				return
+			}
+		}
+		if err := cli.ContainerRename(recoveryCtx, sourceID, containerName); err != nil {
+			send("error: 回滚未完成，请检查保留的原容器")
+			return
+		}
+		if wasRunning {
+			if err := cli.ContainerStart(recoveryCtx, sourceID, types.ContainerStartOptions{}); err != nil {
+				send("error: 原容器已恢复名称，但启动失败")
+			}
+		}
+	}
 
 	// 4. Stop old container only when it was running. A stopped container should
 	// remain stopped after recreation instead of failing on a redundant stop.
@@ -1504,7 +1538,7 @@ func runContainerRecreate(ctx context.Context, cli containerRecreateClient, id s
 		timeout := 10
 		if err := cli.ContainerStop(ctx, sourceID, container.StopOptions{Timeout: &timeout}); err != nil {
 			send(fmt.Sprintf("error: 停止容器失败: %v. 正在回滚...", err))
-			_ = cli.ContainerRename(ctx, sourceID, containerName)
+			rollback("")
 			return err
 		}
 	} else {
@@ -1536,10 +1570,7 @@ func runContainerRecreate(ctx context.Context, cli containerRecreateClient, id s
 	createdBody, err := cli.ContainerCreate(ctx, oldContainer.Config, oldContainer.HostConfig, networkingConfig, nil, containerName)
 	if err != nil {
 		send(fmt.Sprintf("error: 创建新容器失败: %v. 正在回滚...", err))
-		_ = cli.ContainerRename(ctx, sourceID, containerName)
-		if wasRunning {
-			_ = cli.ContainerStart(ctx, sourceID, types.ContainerStartOptions{})
-		}
+		rollback("")
 		return err
 	}
 
@@ -1548,9 +1579,7 @@ func runContainerRecreate(ctx context.Context, cli containerRecreateClient, id s
 		send("info: 启动新容器...")
 		if err := cli.ContainerStart(ctx, createdBody.ID, types.ContainerStartOptions{}); err != nil {
 			send(fmt.Sprintf("error: 启动新容器失败: %v. 正在回滚...", err))
-			_ = cli.ContainerRemove(ctx, createdBody.ID, types.ContainerRemoveOptions{Force: true})
-			_ = cli.ContainerRename(ctx, sourceID, containerName)
-			_ = cli.ContainerStart(ctx, sourceID, types.ContainerStartOptions{})
+			rollback(createdBody.ID)
 			return err
 		}
 	} else {

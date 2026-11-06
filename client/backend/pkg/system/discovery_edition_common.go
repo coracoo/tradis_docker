@@ -6,6 +6,7 @@ type navigationAIConfiguration struct {
 	Enabled             bool
 	APIKey              string
 	BaseURL             string
+	Protocol            string
 	Model               string
 	Temperature         float64
 	AllowCreateCategory bool

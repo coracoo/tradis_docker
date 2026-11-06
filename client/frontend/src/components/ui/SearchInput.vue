@@ -79,10 +79,10 @@ function clear() {
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  height: 40px;
+  min-height: var(--control-height);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   transition: all var(--motion-duration-fast) var(--motion-ease-out);
 }
 
@@ -94,12 +94,11 @@ function clear() {
 .search-input-wrapper.is-focused {
   border-color: var(--color-primary-500);
   box-shadow: 0 0 0 3px var(--ring-primary);
-  transform: translateY(-1px);
+  background: var(--bg-elevated);
 }
 
 .search-input-wrapper.is-focused .search-icon {
-  color: var(--color-primary-500);
-  transform: scale(1.1);
+  color: var(--text-secondary);
 }
 
 .search-icon {
@@ -126,15 +125,16 @@ function clear() {
   flex: 1;
   border: none;
   background: transparent;
-  color: var(--text-secondary, #64748b);
-  font-size: 0.8125rem;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-body-size);
   font-weight: 400;
   outline: none;
   min-width: 0;
 }
 
 .search-input::placeholder {
-  color: var(--text-tertiary, #94a3b8);
+  color: var(--text-tertiary);
 }
 
 .loading-spinner {
@@ -175,14 +175,10 @@ function clear() {
 .clear-btn:hover {
   background: var(--border-default);
   color: var(--text-primary);
-  transform: scale(1.1);
 }
 
 /* P2: 清除按钮 active 态 */
-.clear-btn:active {
-  transform: scale(0.9);
-  transition-duration: var(--motion-duration-micro);
-}
+.clear-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 
 .clear-btn svg {
   stroke: currentColor;

@@ -35,8 +35,8 @@ export const createContainer = (data) => {
  * @param {string} id - 容器 ID
  * @returns {Promise}
  */
-export const startContainer = (id) => {
-  return post(`/containers/${encodeURIComponent(id)}/start`)
+export const startContainer = (id, options = {}) => {
+  return post(`/containers/${encodeURIComponent(id)}/start`, {}, options)
 }
 
 /**
@@ -44,8 +44,8 @@ export const startContainer = (id) => {
  * @param {string} id - 容器 ID
  * @returns {Promise}
  */
-export const stopContainer = (id) => {
-  return post(`/containers/${encodeURIComponent(id)}/stop`)
+export const stopContainer = (id, options = {}) => {
+  return post(`/containers/${encodeURIComponent(id)}/stop`, {}, options)
 }
 
 /**
@@ -53,8 +53,8 @@ export const stopContainer = (id) => {
  * @param {string} id - 容器 ID
  * @returns {Promise}
  */
-export const forceStopContainer = (id) => {
-  return post(`/containers/${encodeURIComponent(id)}/kill`)
+export const forceStopContainer = (id, options = {}) => {
+  return post(`/containers/${encodeURIComponent(id)}/kill`, {}, options)
 }
 
 /**
@@ -62,8 +62,8 @@ export const forceStopContainer = (id) => {
  * @param {string} id - 容器 ID
  * @returns {Promise}
  */
-export const restartContainer = (id) => {
-  return post(`/containers/${encodeURIComponent(id)}/restart`)
+export const restartContainer = (id, options = {}) => {
+  return post(`/containers/${encodeURIComponent(id)}/restart`, {}, options)
 }
 
 /**
@@ -72,10 +72,10 @@ export const restartContainer = (id) => {
  * @param {Object} params - { force: boolean, v: boolean }
  * @returns {Promise}
  */
-export const removeContainer = (id, params = {}) => {
+export const removeContainer = (id, params = {}, options = {}) => {
   const query = new URLSearchParams(params).toString()
   const queryStr = query ? `?${query}` : ''
-  return del(`/containers/${encodeURIComponent(id)}${queryStr}`)
+  return del(`/containers/${encodeURIComponent(id)}${queryStr}`, options)
 }
 
 /**
@@ -103,8 +103,8 @@ export const getContainerStats = (id) => {
  * 清理已停止的容器
  * @returns {Promise}
  */
-export const pruneContainers = () => {
-  return post('/containers/prune')
+export const pruneContainers = (options = {}) => {
+  return post('/containers/prune', {}, options)
 }
 
 /**
@@ -159,15 +159,15 @@ export const recreateContainerStream = (id, options = {}) => {
 /**
  * 在后台拉取镜像并重建容器。
  */
-export const startContainerUpdateTask = (id, options = {}) => {
+export const startContainerUpdateTask = (id, options = {}, requestOptions = {}) => {
   const query = new URLSearchParams({
     pull: String(options.pull !== false)
   })
-  return post(`/containers/${encodeURIComponent(id)}/update/tasks?${query.toString()}`)
+  return post(`/containers/${encodeURIComponent(id)}/update/tasks?${query.toString()}`, {}, requestOptions)
 }
 
-export const getContainerUpdateTask = (taskId) => {
-  return get(`/containers/tasks/${encodeURIComponent(taskId)}`)
+export const getContainerUpdateTask = (taskId, options = {}) => {
+  return get(`/containers/tasks/${encodeURIComponent(taskId)}`, {}, options)
 }
 
 export const getContainerUpdateTaskEventsUrl = (taskId) => {

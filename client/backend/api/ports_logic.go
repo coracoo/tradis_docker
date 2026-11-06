@@ -3,7 +3,28 @@ package api
 import (
 	"dockerpanel/backend/pkg/database"
 	"strings"
+	"unicode"
 )
+
+// portTypeTitle preserves the historical port label and persisted note-key
+// boundaries, including underscores and non-ASCII punctuation.
+func portTypeTitle(value string) string {
+	separator := func(r rune) bool {
+		if r <= unicode.MaxASCII {
+			return !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '_')
+		}
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && unicode.IsSpace(r)
+	}
+	previous := ' '
+	return strings.Map(func(r rune) rune {
+		original := r
+		if separator(previous) {
+			r = unicode.ToTitle(r)
+		}
+		previous = original
+		return r
+	}, value)
+}
 
 // FilterOptions defines the criteria for filtering ports
 type FilterOptions struct {

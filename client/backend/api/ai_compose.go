@@ -29,7 +29,7 @@ func generateComposeYAML(c *gin.Context) {
 		return
 	}
 
-	s, err := settings.GetSettings()
+	s, apiKey, err := settings.ResolveAIConnection(c.Request.Context())
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "Failed to get settings", err)
 		return
@@ -45,13 +45,7 @@ func generateComposeYAML(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "AI baseUrl/model is required", errors.New("empty baseUrl/model"))
 		return
 	}
-	apiKey := settings.GetAIAPIKey()
-	if apiKey == "" {
-		respondError(c, http.StatusBadRequest, "AI apiKey is required", errors.New("empty apiKey"))
-		return
-	}
-
-	if _, err := buildChatCompletionsEndpoint(baseUrl); err != nil {
+	if _, err := aihttp.CompletionURL(baseUrl, settings.EffectiveAIProtocol(s)); err != nil {
 		respondError(c, http.StatusBadRequest, "AI baseUrl is invalid", err)
 		return
 	}
@@ -76,9 +70,9 @@ func generateComposeYAML(c *gin.Context) {
 			{"role": "user", "content": string(userBytes)},
 		},
 		"temperature": s.AiTemperature,
-		"max_tokens":  1800,
+		"max_tokens":  settings.ResolveAIOutputTokens(c.Request.Context(), baseUrl, settings.EffectiveAIProtocol(s), model, 1800, 1800),
 	}
-	result, err := aihttp.New(aihttp.UtilityPolicy()).ChatCompletions(
+	result, err := aihttp.New(aihttp.UtilityPolicy()).WithProtocol(settings.EffectiveAIProtocol(s)).ChatCompletions(
 		c.Request.Context(), baseUrl, apiKey, payload,
 	)
 	if err != nil {

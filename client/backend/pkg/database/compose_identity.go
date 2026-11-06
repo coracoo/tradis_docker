@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"regexp"
@@ -17,6 +18,45 @@ type ComposeProjectIdentity struct {
 	Source             string    `json:"source"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
+}
+
+// ReserveGeneratedComposeProjectIdentity is PUBLIC local identity metadata.
+// Fresh scans may reserve a brand-new generated name without replacing any
+// path or name claimed since their bulk read. The single statement is atomic;
+// live mutation Upsert/CAS remains responsible for all binding replacements.
+func ReserveGeneratedComposeProjectIdentity(ctx context.Context, record ComposeProjectIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	environmentID, relativePath, err := normalizeComposeIdentityScope(record.EnvironmentID, record.RelativePath)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSpace(record.ComposeProjectName)
+	if record.Source != "generated" || !storedComposeProjectNamePattern.MatchString(name) {
+		return fmt.Errorf("仅能预留合法的新生成 Compose 身份")
+	}
+	result, err := db.ExecContext(ctx, `
+		INSERT INTO compose_project_identities (
+			environment_id, relative_path, compose_project_name, source, created_at, updated_at
+		)
+		SELECT ?, ?, ?, 'generated', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+		WHERE NOT EXISTS (
+			SELECT 1 FROM compose_project_identities
+			WHERE environment_id = ? AND (relative_path = ? OR compose_project_name = ?)
+		)
+	`, environmentID, relativePath, name, environmentID, relativePath, name)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return fmt.Errorf("Compose 项目身份已变化，请重新读取")
+	}
+	return nil
 }
 
 func normalizeComposeIdentityScope(environmentID, relativePath string) (string, string, error) {
@@ -37,7 +77,9 @@ func normalizeComposeIdentityScope(environmentID, relativePath string) (string, 
 	return environmentID, relativePath, nil
 }
 
-func UpsertComposeProjectIdentity(record ComposeProjectIdentity) error {
+// Obsolete records must be proved by the device-local caller. The database only
+// removes the exact expected binding, atomically with claiming its replacement.
+func UpsertComposeProjectIdentity(record ComposeProjectIdentity, obsolete ...ComposeProjectIdentity) error {
 	environmentID, relativePath, err := normalizeComposeIdentityScope(record.EnvironmentID, record.RelativePath)
 	if err != nil {
 		return err
@@ -56,7 +98,26 @@ func UpsertComposeProjectIdentity(record ComposeProjectIdentity) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	// Best-effort cleanup preserves the operation error and a successful commit.
+	defer func() { _ = tx.Rollback() }()
+	for _, previous := range obsolete {
+		if previous.EnvironmentID != environmentID {
+			return fmt.Errorf("Compose 项目身份不能跨设备替换")
+		}
+		result, deleteErr := tx.Exec(`DELETE FROM compose_project_identities
+			WHERE environment_id = ? AND relative_path = ? AND compose_project_name = ? AND source = ?`,
+			environmentID, previous.RelativePath, previous.ComposeProjectName, previous.Source)
+		if deleteErr != nil {
+			return deleteErr
+		}
+		count, countErr := result.RowsAffected()
+		if countErr != nil {
+			return countErr
+		}
+		if count != 1 {
+			return fmt.Errorf("Compose 项目身份已变化，请重新读取")
+		}
+	}
 	var conflictingPath string
 	err = tx.QueryRow(`
 		SELECT relative_path

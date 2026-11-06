@@ -3,16 +3,21 @@ package api
 import (
 	"context"
 	"dockerpanel/backend/pkg/aihttp"
+	"dockerpanel/backend/pkg/aimodelprobe"
+	"dockerpanel/backend/pkg/settings"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 type aiDiagnosticConfig struct {
+	Protocol    string
 	BaseURL     string
 	APIKey      string
 	Model       string
 	Temperature float64
+	ProbeTools  bool
 }
 
 type aiDiagnosticStage struct {
@@ -26,12 +31,15 @@ type aiDiagnosticStage struct {
 }
 
 type aiDiagnosticResult struct {
-	OK        bool              `json:"ok"`
-	Endpoint  string            `json:"endpoint"`
-	Model     string            `json:"model"`
-	LatencyMs int64             `json:"latencyMs"`
-	Transport aiDiagnosticStage `json:"transport"`
-	Inference aiDiagnosticStage `json:"inference"`
+	OK             bool               `json:"ok"`
+	Endpoint       string             `json:"endpoint"`
+	Model          string             `json:"model"`
+	LatencyMs      int64              `json:"latencyMs"`
+	Transport      aiDiagnosticStage  `json:"transport"`
+	Inference      aiDiagnosticStage  `json:"inference"`
+	ToolFormat     aimodelprobe.Stage `json:"toolFormat"`
+	ToolRoundTrip  aimodelprobe.Stage `json:"toolRoundTrip"`
+	ToolProbeScope string             `json:"toolProbeScope,omitempty"`
 }
 
 func runAIDiagnostic(
@@ -40,6 +48,11 @@ func runAIDiagnostic(
 	diagnosticClient *aihttp.Client,
 	inferenceClient *aihttp.Client,
 ) aiDiagnosticResult {
+	if config.ProbeTools {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+	}
 	if diagnosticClient == nil {
 		diagnosticClient = aihttp.New(aihttp.DiagnosticPolicy())
 	}
@@ -47,10 +60,14 @@ func runAIDiagnostic(
 		inferenceClient = aihttp.New(aihttp.UtilityPolicy())
 	}
 
-	endpoint, _ := aihttp.ChatCompletionsURL(config.BaseURL)
+	diagnosticClient = diagnosticClient.WithProtocol(config.Protocol)
+	inferenceClient = inferenceClient.WithProtocol(config.Protocol)
+	endpoint, _ := aihttp.CompletionURL(config.BaseURL, config.Protocol)
 	result := aiDiagnosticResult{
-		Endpoint: endpoint,
-		Model:    strings.TrimSpace(config.Model),
+		Endpoint:      endpoint,
+		Model:         strings.TrimSpace(config.Model),
+		ToolFormat:    aimodelprobe.Stage{Code: "unverified", Message: "工具调用格式尚未验证"},
+		ToolRoundTrip: aimodelprobe.Stage{Code: "unverified", Message: "工具往返尚未验证"},
 		Inference: aiDiagnosticStage{
 			Code:    "skipped",
 			Message: "推理检测未执行",
@@ -85,13 +102,14 @@ func runAIDiagnostic(
 		}
 	}
 
+	resolvedBudget := settings.ResolveAIOutputTokens(ctx, config.BaseURL, config.Protocol, config.Model, 2048, 2048)
 	payload := map[string]any{
 		"model": result.Model,
 		"messages": []map[string]string{
 			{"role": "user", "content": "Reply with pong."},
 		},
 		"temperature": config.Temperature,
-		"max_tokens":  8,
+		"max_tokens":  resolvedBudget,
 		"stream":      false,
 	}
 	chatResult, err := inferenceClient.ChatCompletions(ctx, config.BaseURL, config.APIKey, payload)
@@ -120,14 +138,28 @@ func runAIDiagnostic(
 	}
 	result.LatencyMs = result.Transport.LatencyMs + result.Inference.LatencyMs
 	result.OK = true
+	if config.ProbeTools {
+		probe := aimodelprobe.CheckTools(ctx, inferenceClient, aimodelprobe.Config{BaseURL: config.BaseURL, APIKey: config.APIKey, Model: config.Model, Protocol: config.Protocol, MaxTokens: resolvedBudget})
+		result.ToolFormat, result.ToolRoundTrip, result.ToolProbeScope = probe.Format, probe.RoundTrip, probe.Scope
+		result.LatencyMs += probe.Format.LatencyMs + probe.RoundTrip.LatencyMs
+	}
 	return result
 }
 
 func hasChatCompletionChoice(body []byte) bool {
 	var response struct {
-		Choices []json.RawMessage `json:"choices"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+				Refusal string `json:"refusal"`
+			} `json:"message"`
+		} `json:"choices"`
 	}
-	return json.Unmarshal(body, &response) == nil && len(response.Choices) > 0
+	if json.Unmarshal(body, &response) != nil || len(response.Choices) == 0 {
+		return false
+	}
+	message := response.Choices[0].Message
+	return strings.TrimSpace(message.Content) != "" || strings.TrimSpace(message.Refusal) != ""
 }
 
 func diagnosticStageFromError(err error) aiDiagnosticStage {

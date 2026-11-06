@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -437,76 +436,6 @@ func isLikelyEnvKey(key string) bool {
 	return true
 }
 
-func isSelfEnvPlaceholder(key, val string) bool {
-	k := strings.TrimSpace(key)
-	v := strings.TrimSpace(val)
-	if k == "" || v == "" {
-		return false
-	}
-	if len(v) >= 2 {
-		if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
-			v = strings.TrimSpace(v[1 : len(v)-1])
-		}
-	}
-	if v == "["+k+"]" {
-		return true
-	}
-	prefix := "${" + k
-	if !strings.HasPrefix(v, prefix) || !strings.HasSuffix(v, "}") {
-		return false
-	}
-	if len(v) == len(prefix)+1 && v[len(prefix)] == '}' {
-		return true
-	}
-	if len(v) > len(prefix)+1 {
-		next := v[len(prefix)]
-		if next == ':' || next == '-' || next == '?' || next == '+' {
-			return true
-		}
-	}
-	return false
-}
-
-func sanitizeDotenvText(dotenvText string, fallbackDotenv string) string {
-	src := string(dotenvText)
-	fallbackMap := parseDotenvToMap(fallbackDotenv)
-	if len(fallbackMap) == 0 {
-		return src
-	}
-
-	lines := strings.Split(src, "\n")
-	for i := 0; i < len(lines); i++ {
-		raw := lines[i]
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		prefix := ""
-		line := trimmed
-		if strings.HasPrefix(line, "export ") {
-			prefix = "export "
-			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
-		}
-
-		idx := strings.Index(line, "=")
-		if idx < 0 {
-			continue
-		}
-		key := strings.TrimSpace(line[:idx])
-		val := strings.TrimSpace(line[idx+1:])
-		if key == "" {
-			continue
-		}
-		if isSelfEnvPlaceholder(key, val) {
-			if fb, ok := fallbackMap[key]; ok {
-				lines[i] = prefix + key + "=" + fb
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func parseDotenvToMap(content string) map[string]string {
 	out := make(map[string]string)
 	lines := strings.Split(content, "\n")
@@ -760,29 +689,6 @@ func renderDotenvFromMap(env map[string]string) string {
 	return b.String()
 }
 
-func renderDotenvFromMapStable(env map[string]string) string {
-	if len(env) == 0 {
-		return ""
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for _, k := range keys {
-		b.WriteString(k)
-		b.WriteString("=")
-		b.WriteString(env[k])
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
 func extractEnvFileRefs(composeContent string) ([]envFileRef, error) {
 	var data map[string]interface{}
 	if err := yaml.Unmarshal([]byte(composeContent), &data); err != nil {
@@ -823,7 +729,7 @@ func extractEnvFileRefs(composeContent string) ([]envFileRef, error) {
 				case string:
 					addRef(it, true)
 				case map[string]interface{}:
-					pathVal, _ := it["path"]
+					pathVal := it["path"]
 					reqVal, hasReq := it["required"]
 					pathStr := strings.TrimSpace(fmt.Sprintf("%v", pathVal))
 					required := true
@@ -896,7 +802,7 @@ func extractServiceEnvFileRefs(composeContent string) (map[string][]envFileRef, 
 				case string:
 					addRef(it, true)
 				case map[string]interface{}:
-					pathVal, _ := it["path"]
+					pathVal := it["path"]
 					reqVal, hasReq := it["required"]
 					pathStr := strings.TrimSpace(fmt.Sprintf("%v", pathVal))
 					required := true
@@ -1216,266 +1122,6 @@ func detectCrossFileExtends(composeContent string) []string {
 	return errs
 }
 
-func removeDotenvEnvFileRefs(composeContent string) (string, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(composeContent), &doc); err != nil {
-		return "", err
-	}
-	if len(doc.Content) == 0 {
-		return composeContent, nil
-	}
-
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return composeContent, nil
-	}
-
-	findMapValue := func(m *yaml.Node, key string) *yaml.Node {
-		if m == nil || m.Kind != yaml.MappingNode {
-			return nil
-		}
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			k := m.Content[i]
-			v := m.Content[i+1]
-			if k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
-				return v
-			}
-		}
-		return nil
-	}
-	deleteMapKey := func(m *yaml.Node, key string) {
-		if m == nil || m.Kind != yaml.MappingNode {
-			return
-		}
-		next := make([]*yaml.Node, 0, len(m.Content))
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			k := m.Content[i]
-			v := m.Content[i+1]
-			if k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
-				continue
-			}
-			next = append(next, k, v)
-		}
-		m.Content = next
-	}
-
-	services := findMapValue(root, "services")
-	if services == nil || services.Kind != yaml.MappingNode {
-		return composeContent, nil
-	}
-
-	for i := 0; i+1 < len(services.Content); i += 2 {
-		svcVal := services.Content[i+1]
-		if svcVal == nil || svcVal.Kind != yaml.MappingNode {
-			continue
-		}
-		envFile := findMapValue(svcVal, "env_file")
-		if envFile == nil {
-			continue
-		}
-		switch envFile.Kind {
-		case yaml.ScalarNode:
-			if strings.TrimSpace(envFile.Value) == ".env" {
-				deleteMapKey(svcVal, "env_file")
-			}
-		case yaml.SequenceNode:
-			nextItems := make([]*yaml.Node, 0, len(envFile.Content))
-			for _, it := range envFile.Content {
-				if it == nil {
-					continue
-				}
-				if it.Kind == yaml.ScalarNode {
-					if strings.TrimSpace(it.Value) == ".env" {
-						continue
-					}
-					nextItems = append(nextItems, it)
-					continue
-				}
-				if it.Kind == yaml.MappingNode {
-					pathNode := findMapValue(it, "path")
-					if pathNode != nil && pathNode.Kind == yaml.ScalarNode && strings.TrimSpace(pathNode.Value) == ".env" {
-						continue
-					}
-					nextItems = append(nextItems, it)
-					continue
-				}
-				nextItems = append(nextItems, it)
-			}
-			if len(nextItems) == 0 {
-				deleteMapKey(svcVal, "env_file")
-			} else {
-				envFile.Content = nextItems
-			}
-		}
-	}
-
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&doc); err != nil {
-		_ = enc.Close()
-		return "", err
-	}
-	_ = enc.Close()
-	return buf.String(), nil
-}
-
-func removePlaceholderEnvVars(composeContent string, knownDotenvKeys map[string]struct{}, keepDotenvKeys map[string]struct{}) (string, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(composeContent), &doc); err != nil {
-		return "", err
-	}
-	if len(doc.Content) == 0 {
-		return composeContent, nil
-	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return composeContent, nil
-	}
-
-	findMapValue := func(m *yaml.Node, key string) *yaml.Node {
-		if m == nil || m.Kind != yaml.MappingNode {
-			return nil
-		}
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			k := m.Content[i]
-			v := m.Content[i+1]
-			if k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
-				return v
-			}
-		}
-		return nil
-	}
-	deleteMapKey := func(m *yaml.Node, key string) {
-		if m == nil || m.Kind != yaml.MappingNode {
-			return
-		}
-		next := make([]*yaml.Node, 0, len(m.Content))
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			k := m.Content[i]
-			v := m.Content[i+1]
-			if k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
-				continue
-			}
-			next = append(next, k, v)
-		}
-		m.Content = next
-	}
-
-	extractPlaceholders := func(val string) []string {
-		val = strings.TrimSpace(val)
-		if len(val) >= 2 {
-			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
-				val = strings.TrimSpace(val[1 : len(val)-1])
-			}
-		}
-		out := make([]string, 0, 2)
-		reBracket := regexp.MustCompile(`\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]`)
-		for _, m := range reBracket.FindAllStringSubmatch(val, -1) {
-			if len(m) >= 2 {
-				out = append(out, strings.TrimSpace(m[1]))
-			}
-		}
-		reInterp := regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)`)
-		for _, m := range reInterp.FindAllStringSubmatch(val, -1) {
-			if len(m) >= 2 {
-				out = append(out, strings.TrimSpace(m[1]))
-			}
-		}
-		return out
-	}
-	shouldRemove := func(val string) bool {
-		for _, ph := range extractPlaceholders(val) {
-			if ph == "" {
-				continue
-			}
-			if _, known := knownDotenvKeys[ph]; !known {
-				continue
-			}
-			if _, keep := keepDotenvKeys[ph]; keep {
-				continue
-			}
-			return true
-		}
-		return false
-	}
-
-	services := findMapValue(root, "services")
-	if services == nil || services.Kind != yaml.MappingNode {
-		return composeContent, nil
-	}
-
-	for i := 0; i+1 < len(services.Content); i += 2 {
-		svcVal := services.Content[i+1]
-		if svcVal == nil || svcVal.Kind != yaml.MappingNode {
-			continue
-		}
-		envNode := findMapValue(svcVal, "environment")
-		if envNode == nil {
-			continue
-		}
-		switch envNode.Kind {
-		case yaml.MappingNode:
-			next := make([]*yaml.Node, 0, len(envNode.Content))
-			for j := 0; j+1 < len(envNode.Content); j += 2 {
-				kNode := envNode.Content[j]
-				vNode := envNode.Content[j+1]
-				if kNode == nil || vNode == nil || kNode.Kind != yaml.ScalarNode {
-					next = append(next, kNode, vNode)
-					continue
-				}
-				if vNode.Kind == yaml.ScalarNode && shouldRemove(vNode.Value) {
-					continue
-				}
-				next = append(next, kNode, vNode)
-			}
-			if len(next) == 0 {
-				deleteMapKey(svcVal, "environment")
-			} else {
-				envNode.Content = next
-			}
-		case yaml.SequenceNode:
-			nextItems := make([]*yaml.Node, 0, len(envNode.Content))
-			for _, it := range envNode.Content {
-				if it == nil || it.Kind != yaml.ScalarNode {
-					nextItems = append(nextItems, it)
-					continue
-				}
-				s := strings.TrimSpace(it.Value)
-				if s == "" || strings.HasPrefix(s, "#") {
-					nextItems = append(nextItems, it)
-					continue
-				}
-				parts := strings.SplitN(s, "=", 2)
-				if len(parts) != 2 {
-					nextItems = append(nextItems, it)
-					continue
-				}
-				val := strings.TrimSpace(parts[1])
-				if shouldRemove(val) {
-					continue
-				}
-				nextItems = append(nextItems, it)
-			}
-			if len(nextItems) == 0 {
-				deleteMapKey(svcVal, "environment")
-			} else {
-				envNode.Content = nextItems
-			}
-		}
-	}
-
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&doc); err != nil {
-		_ = enc.Close()
-		return "", err
-	}
-	_ = enc.Close()
-	return buf.String(), nil
-}
-
 const (
 	fixedAssetsDir   = ".tradis"
 	fixedEnvFilesDir = ".tradis/env-files"
@@ -1492,31 +1138,6 @@ func safeWriteFileRelative(baseDir string, relPath string, content []byte, perm 
 		return err
 	}
 	return os.WriteFile(full, content, perm)
-}
-
-func appendDotenvMissing(dotenvText string, kv map[string]string) string {
-	existing := parseDotenvToMap(dotenvText)
-	lines := make([]string, 0, len(kv))
-	for k, v := range kv {
-		key := strings.TrimSpace(k)
-		if key == "" || !isLikelyEnvKey(key) || strings.EqualFold(key, "PATH") {
-			continue
-		}
-		if _, ok := existing[key]; ok {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("%s=%s", key, v))
-	}
-	if len(lines) == 0 {
-		return dotenvText
-	}
-	sort.Strings(lines)
-	out := strings.TrimRight(dotenvText, "\n")
-	if out != "" {
-		out += "\n"
-	}
-	out += strings.Join(lines, "\n") + "\n"
-	return out
 }
 
 func upsertDotenvValues(dotenvText string, kv map[string]string) string {

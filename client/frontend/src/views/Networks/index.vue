@@ -1,5 +1,5 @@
 <template>
-  <ResourceWorkbench class="networks-page networks-workbench" role="main" aria-label="网络管理" remote-context>
+  <ResourceWorkbench class="networks-page networks-workbench" role="main" aria-label="网络管理" remote-context :read-state="dockerResources.resources.networks">
     <template #rail>
       <section class="resource-rail" aria-label="网络概览">
         <article v-for="item in networkRail" :key="item.label" class="rail-card" :class="item.tone">
@@ -54,7 +54,7 @@
       </div>
       <div class="toolbar-right">
         <button
-          v-if="viewMode !== 'grid' && checkedNetworks.length > 0"
+          v-if="checkedNetworks.length > 0"
           v-ripple
           data-remote-write
           class="secondary-btn batch-danger"
@@ -104,7 +104,12 @@
     </template>
 
     <ResourceBoard>
-      <ResourcePanel>
+      <ResourcePanel
+        v-model:checked-keys="checkedNetworkIds"
+        :selection-items="paginatedNetworks"
+        selection-key="Id"
+        :selection-disabled="loading || batchWorking"
+      >
         <CardGrid
           v-if="viewMode === 'grid'"
           :items="paginatedNetworks"
@@ -117,11 +122,22 @@
               v-for="network in items"
               :key="network.Id"
               :network="network"
+              :data-selection-key="network.Id"
+              :class="{ 'is-checked': checkedNetworkIds.includes(network.Id) }"
               :selected="isSelectedNetwork(network)"
               @select="selectNetwork(network)"
               @edit="handleEdit(network)"
               @remove="handleRemove(network)"
-            />
+            >
+              <template #selection>
+                <ResourceSelectionCheckbox
+                  :checked="checkedNetworkIds.includes(network.Id)"
+                  :label="`选择网络 ${network.Name}`"
+                  :disabled="loading || batchWorking"
+                  @change="toggleNetworkCheck(network.Id)"
+                />
+              </template>
+            </NetworkCard>
           </template>
         </CardGrid>
 
@@ -132,6 +148,7 @@
           table-key="networks-v2"
           row-key="Id"
           :selected-key="selectedNetworkId"
+          :row-class="network => checkedNetworkIds.includes(network.Id) ? 'is-checked' : ''"
           :loading="loading"
           aria-label="网络列表"
           @select="selectNetwork"
@@ -143,7 +160,7 @@
               type="checkbox"
               :checked="allVisibleChecked"
               :indeterminate.prop="partiallyChecked"
-              :disabled="paginatedNetworks.length === 0"
+              :disabled="paginatedNetworks.length === 0 || loading || batchWorking"
               title="全选/取消当前列表全部网络"
               @click.stop
               @change="toggleNetworkCheckAll"
@@ -155,6 +172,7 @@
               class="network-batch-check"
               type="checkbox"
               :checked="checkedNetworkIds.includes(network.Id)"
+              :disabled="loading || batchWorking"
               title="勾选后可批量删除"
               @click.stop
               @change="toggleNetworkCheck(network.Id)"
@@ -189,7 +207,7 @@
               </span>
             </button>
           </template>
-          <template #cell-driver="{ row: network }">{{ getNetworkDriver(network) }}</template>
+          <template #cell-driver="{ row: network }"><span class="network-driver-badge" :data-resource-badge="isSystemNetwork(network.Name) ? 'builtin-network' : undefined">{{ getNetworkDriver(network) }}</span></template>
           <template #cell-subnet="{ row: network }">
             <span class="cell-ellipsis" :title="getSubnet(network) || '-'">{{ getSubnet(network) || '-' }}</span>
           </template>
@@ -198,10 +216,11 @@
           </template>
           <template #cell-containers="{ row: network }">{{ getContainerCount(network) }} 个</template>
           <template #cell-actions="{ row: network }">
-            <div class="cell-actions" data-remote-write>
+            <ResourceRowActions class="cell-actions" data-remote-write>
               <button
                 v-if="!isSystemNetwork(network.Name)"
                 class="table-btn info"
+                data-resource-action="edit"
                 title="编辑"
                 @click.stop="handleEdit(network)"
               >
@@ -210,13 +229,14 @@
               <button
                 v-if="!isSystemNetwork(network.Name)"
                 class="table-btn danger"
+                data-resource-action="remove"
                 :disabled="getContainerCount(network) > 0"
                 :title="getContainerCount(network) > 0 ? '有容器使用，无法删除' : '删除'"
                 @click.stop="handleRemove(network)"
               >
-                <DynamicIcon name="trash-2" :size="14" />
+                <DynamicIcon name="delete" :size="14" />
               </button>
-            </div>
+            </ResourceRowActions>
           </template>
           <template #empty>
             <EmptyState v-bind="emptyProps" />
@@ -269,7 +289,7 @@
       <div class="context-grid">
         <div>
           <span>驱动</span>
-          <strong>{{ selectedSummaryNetwork ? getNetworkDriver(selectedSummaryNetwork) : 'bridge' }}</strong>
+          <strong class="network-driver-badge" :data-resource-badge="selectedSummaryNetwork && isSystemNetwork(selectedSummaryNetwork.Name) ? 'builtin-network' : undefined">{{ selectedSummaryNetwork ? getNetworkDriver(selectedSummaryNetwork) : 'bridge' }}</strong>
         </div>
         <div>
           <span>容器</span>
@@ -346,10 +366,7 @@
         <input v-model="editForm.parent" class="form-input" placeholder="例如: eth0" />
       </div>
       <div v-if="editForm.driver === 'bridge' || editForm.driver === 'macvlan'" class="form-group">
-        <label class="checkbox-label">
-          <input v-model="editForm.enableIPv6" type="checkbox" />
-          <span>启用 IPv6</span>
-        </label>
+        <SwitchToggle v-model="editForm.enableIPv6" label="启用 IPv6" />
       </div>
       <template v-if="editForm.enableIPv6 && (editForm.driver === 'bridge' || editForm.driver === 'macvlan')">
         <div class="form-group">
@@ -366,14 +383,8 @@
         </div>
       </template>
       <div class="form-group form-options-row">
-        <label class="checkbox-label">
-          <input v-model="editForm.internal" type="checkbox" />
-          <span>内部网络</span>
-        </label>
-        <label class="checkbox-label">
-          <input v-model="editForm.attachable" type="checkbox" />
-          <span>Attachable</span>
-        </label>
+        <SwitchToggle v-model="editForm.internal" label="内部网络" />
+        <SwitchToggle v-model="editForm.attachable" label="Attachable" />
       </div>
       <div class="form-group">
         <label class="form-label">Options</label>
@@ -395,6 +406,9 @@
 </template>
 
 <script setup>
+import { useExclusiveAction } from '@/composables/useExclusiveAction.js'
+const singleActions = useExclusiveAction()
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDockerResourcesStore } from '@/stores/dockerResources.js'
@@ -414,18 +428,22 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
+import SwitchToggle from '@/components/ui/SwitchToggle.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import ResourceBoard from '@/components/resource-workbench/ResourceBoard.vue'
 import ResourcePanel from '@/components/resource-workbench/ResourcePanel.vue'
+import ResourceSelectionCheckbox from '@/components/resource-workbench/ResourceSelectionCheckbox.vue'
 import ResourceContextPanel from '@/components/resource-workbench/ResourceContextPanel.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
 import ResourceRelationList from '@/components/resource-workbench/ResourceRelationList.vue'
 import { usePageAction } from '@/composables/usePageAction.js'
 import { matchesBooleanFilter } from '@/utils/resourceFilters.js'
-import { notifyBatchResult } from '@/utils/batchFeedback.js'
+import { notifyBatchResult, runBatchTasks, summarizeBatchResults } from '@/utils/batchFeedback.js'
+import { useEnvironmentContext } from '@/composables/useEnvironmentContext'
 
 const dockerResources = useDockerResourcesStore()
 const uiStore = useUiStore()
+const { environmentId } = useEnvironmentContext()
 const router = useRouter()
 
 // 系统网络列表（排序优先级：host > bridge > none）
@@ -464,6 +482,24 @@ const selectedNetworkId = ref('')
 // 批量删除：仅表格视图提供勾选，勾选键为网络 ID。
 const checkedNetworkIds = ref([])
 const batchWorking = ref(false)
+let batchGeneration = 0
+let activeBatchScope = null
+let pageDisposed = false
+
+function isCurrentBatchScope(scope) {
+  return !pageDisposed && activeBatchScope === scope &&
+    scope.generation === batchGeneration && scope.environmentId === environmentId.value
+}
+
+function invalidateRemovalBatch() {
+  batchGeneration += 1
+  activeBatchScope?.controller.abort()
+  activeBatchScope = null
+  batchWorking.value = false
+  checkedNetworkIds.value = []
+}
+
+watch(environmentId, invalidateRemovalBatch, { flush: 'sync' })
 // 批量目标取当前过滤结果中被勾选的网络，保证计数与用户可见范围一致。
 const checkedNetworks = computed(() =>
   filteredNetworks.value.filter(network => checkedNetworkIds.value.includes(network.Id))
@@ -501,35 +537,36 @@ function pruneCheckedNetworks() {
   if (next.length !== checkedNetworkIds.value.length) checkedNetworkIds.value = next
 }
 
-// 批量删除：确认后串行逐项调用单网络删除接口，逐条隔离失败并汇总；
+// 批量删除：确认后使用有界请求池调用单网络删除接口，逐条隔离失败并汇总；
 // 系统网络和有容器连接的网络由后端报错计入失败，前端不预检。
 async function batchRemoveNetworks() {
-  const targets = checkedNetworks.value
+  const targets = checkedNetworks.value.map(({ Id, Name }) => ({ Id, Name }))
   if (batchWorking.value || targets.length === 0) return
-  const confirmed = await uiStore.confirm({
-    type: 'danger',
-    title: '批量删除网络',
-    message: `确定删除勾选的 ${targets.length} 个网络吗？将逐条删除，单个失败后继续删除其余网络；系统网络和有容器连接的网络会删除失败并计入失败数。`,
-    confirmText: '删除'
-  })
-  if (!confirmed) {
-    return
-  }
+  const scope = { environmentId: environmentId.value, generation: batchGeneration, controller: new AbortController() }
+  activeBatchScope = scope
   batchWorking.value = true
-  let succeeded = 0
-  const failures = []
-  for (const network of targets) {
-    try {
-      await networks.remove(network.Id)
-      succeeded += 1
-    } catch (error) {
-      failures.push({ name: network.Name || network.Id, reason: error.message || '' })
+  try {
+    const confirmed = await uiStore.confirm({
+      type: 'danger',
+      title: '批量删除网络',
+      message: `确定删除勾选的 ${targets.length} 个网络吗？将逐条删除，单个失败后继续删除其余网络；系统网络和有容器连接的网络会删除失败并计入失败数。`,
+      confirmText: '删除'
+    })
+    if (!confirmed || !isCurrentBatchScope(scope)) return
+    const results = await runBatchTasks(targets,
+      network => networks.remove(network.Id, { environmentId: scope.environmentId, signal: scope.controller.signal }),
+      { isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
+    checkedNetworkIds.value = []
+    await refreshNetworks({ environmentId: scope.environmentId, isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
+    notifyBatchResult(uiStore, { label: '批量删除', ...summarizeBatchResults(results, network => network.Name || network.Id) })
+  } finally {
+    if (activeBatchScope === scope) {
+      activeBatchScope = null
+      batchWorking.value = false
     }
   }
-  batchWorking.value = false
-  checkedNetworkIds.value = []
-  await refreshNetworks()
-  notifyBatchResult(uiStore, { label: '批量删除', succeeded, failures })
 }
 
 // 排序
@@ -768,11 +805,11 @@ async function fetchNetworks() {
   }
 }
 
-async function refreshNetworks() {
+async function refreshNetworks({ environmentId, isActive = () => true } = {}) {
   if (networksBusy.value) return
   try {
-    await dockerResources.loadNetworks({ force: true })
-    pruneCheckedNetworks()
+    await dockerResources.loadNetworks({ force: true, ...(environmentId && { environmentId }) })
+    if (isActive()) pruneCheckedNetworks()
   } catch (error) {
     console.error('刷新网络列表失败:', error)
   }
@@ -854,7 +891,11 @@ async function handleEdit(network) {
   showEditDialog.value = true
 }
 
-async function saveNetwork() {
+function saveNetwork() {
+  return singleActions.run(environmentId.value + ":" + ("save"), () => saveNetworkOnce())
+}
+
+async function saveNetworkOnce() {
   if (!editForm.value.name) {
     uiStore.toastWarning('请输入网络名称')
     return
@@ -912,7 +953,12 @@ function mapToKeyValueText(value) {
     .join('\n')
 }
 
-async function handleRemove(network) {
+function handleRemove(network) {
+  return singleActions.run(environmentId.value + ":" + (network.Id), () => handleRemoveOnce(network))
+}
+
+async function handleRemoveOnce(network) {
+  const target = environmentId.value
   if (isSystemNetwork(network.Name)) {
     uiStore.toastWarning('系统网络不可删除')
     return
@@ -935,7 +981,8 @@ async function handleRemove(network) {
   }
 
   try {
-    await networks.remove(network.Id)
+    if (target !== environmentId.value) return
+    await networks.remove(network.Id, { environmentId: target })
     await refreshNetworks()
   } catch (error) {
     console.error('删除网络失败:', error)
@@ -943,7 +990,12 @@ async function handleRemove(network) {
   }
 }
 
-async function pruneNetworks() {
+function pruneNetworks() {
+  return singleActions.run(environmentId.value + ":" + ("prune"), () => pruneNetworksOnce())
+}
+
+async function pruneNetworksOnce() {
+  const target = environmentId.value
   closeMoreMenu()
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -955,7 +1007,8 @@ async function pruneNetworks() {
     return
   }
   try {
-    await networks.prune()
+    if (target !== environmentId.value) return
+    await networks.prune({ environmentId: target })
     await refreshNetworks()
   } catch (error) {
     console.error('清理网络失败:', error)
@@ -979,11 +1032,14 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  pageDisposed = true
+  invalidateRemovalBatch()
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
 
 <style scoped>
+.network-driver-badge[data-resource-badge] { display: inline-flex; padding: 3px 8px; border-radius: var(--radius-sm); font-size: 12px; }
 .network-batch-check {
   width: 15px;
   height: 15px;
@@ -992,7 +1048,7 @@ onUnmounted(() => {
 }
 
 .batch-danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .content-scroll {
@@ -1036,7 +1092,7 @@ onUnmounted(() => {
 .hero-copy h1 {
   margin: 0;
   color: var(--ops-ink);
-  font-size: 1.55rem;
+  font-size: var(--text-page-size);
   line-height: 1.15;
   font-weight: 900;
   letter-spacing: 0;
@@ -1099,7 +1155,7 @@ onUnmounted(() => {
 .rail-copy span,
 .rail-card small {
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
 }
 
@@ -1181,8 +1237,8 @@ onUnmounted(() => {
 }
 
 .sort-direction-btn:hover {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .sort-direction-btn.is-placeholder {
@@ -1260,7 +1316,7 @@ onUnmounted(() => {
 }
 
 .dropdown-item.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .dropdown-item.danger:hover {
@@ -1350,12 +1406,12 @@ onUnmounted(() => {
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .data-table td {
@@ -1372,7 +1428,7 @@ onUnmounted(() => {
 }
 
 .network-icon-small {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   flex-shrink: 0;
 }
 
@@ -1404,27 +1460,27 @@ onUnmounted(() => {
 
 /* 查看/编辑 - 浅蓝色 */
 .table-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
 }
 
 .table-btn.info svg {
-  stroke: var(--color-primary-600);
+  stroke: currentColor;
 }
 
 .table-btn.info:hover:not(:disabled) {
-  background: var(--color-primary-200);
-  color: var(--color-primary-700);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .table-btn.info:hover:not(:disabled) svg {
-  stroke: var(--color-primary-700);
+  stroke: currentColor;
 }
 
 /* 删除 - 粉红色 */
 .table-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  background: transparent;
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger svg {
@@ -1432,8 +1488,8 @@ onUnmounted(() => {
 }
 
 .table-btn.danger:hover:not(:disabled) {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger:hover:not(:disabled) svg {
@@ -1480,7 +1536,7 @@ onUnmounted(() => {
 }
 
 .form-label .required {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .form-input,
@@ -1615,6 +1671,7 @@ onUnmounted(() => {
 
 /* 对话框按钮 */
 .btn {
+  min-height: var(--control-height);
   padding: 8px 16px;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -1625,34 +1682,34 @@ onUnmounted(() => {
 }
 
 .btn-default {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-secondary);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .btn-default:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   color: var(--text-primary);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+  background: var(--action-primary-hover);
 }
+
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
 
 .btn-primary:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-/* Compose/容器工作台基准覆盖 */
+/* 页面外框间距统一由 ResourceWorkbench 提供。 */
 .networks-page {
-  padding: 22px 24px 0;
-  gap: 14px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -1678,7 +1735,7 @@ onUnmounted(() => {
 }
 
 .hero-copy h1 {
-  font-size: clamp(1.65rem, 1.75vw, 2.25rem);
+  font-size: var(--text-page-size);
   line-height: 1.12;
   font-weight: 800;
 }
@@ -1773,11 +1830,9 @@ onUnmounted(() => {
 }
 
 .content-scroll :deep(.network-card.is-selected) {
-  border-color: color-mix(in srgb, var(--ops-green) 62%, var(--ops-line));
-  box-shadow:
-    inset 4px 0 0 var(--ops-green),
-    0 18px 42px color-mix(in srgb, var(--ops-green) 14%, transparent);
-  animation: network-card-select var(--motion-duration-fast) var(--motion-ease-out);
+  border-color: var(--border-default);
+  background: var(--bg-selected);
+  box-shadow: none;
 }
 
 .data-table {
@@ -1813,7 +1868,7 @@ onUnmounted(() => {
   min-height: 42px;
   padding: 0 8px;
   border-bottom: 1px solid var(--ops-line);
-  background: rgba(238, 243, 247, 0.96);
+  background: var(--bg-elevated);
 }
 
 .table-head > span,
@@ -1827,7 +1882,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1902,13 +1957,11 @@ onUnmounted(() => {
 
 .resource-row:active {
   background: var(--ops-row-active);
-  transform: scale(0.992);
 }
 
 .resource-row.selected {
-  animation: network-row-select var(--motion-duration-fast) var(--motion-ease-out);
-  background: var(--ops-row-hover);
-  box-shadow: inset 4px 0 0 var(--ops-green);
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
 .resource-row:hover {
@@ -1997,7 +2050,7 @@ onUnmounted(() => {
 .section-label {
   margin: 0;
   color: var(--ops-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -2036,16 +2089,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   color: var(--ops-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.66rem;
-}
-
-.log-stream-preview li span {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: var(--ops-green);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ops-green) 16%, transparent);
+  font-size: var(--text-meta-size);
 }
 
 .log-stream-preview code {
@@ -2061,18 +2105,6 @@ onUnmounted(() => {
   0% { transform: none; }
   42% { transform: none; }
   100% { transform: none; }
-}
-
-@keyframes network-row-select {
-  0% { transform: scale(1); background: var(--ops-row-hover); }
-  44% { transform: scale(0.988); background: var(--ops-row-hover); }
-  100% { transform: scale(1); background: var(--ops-row-hover); }
-}
-
-@keyframes network-card-select {
-  0% { transform: translateY(0) scale(0.985); }
-  70% { transform: translateY(0) scale(1.006); }
-  100% { transform: translateY(0) scale(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2161,7 +2193,7 @@ onUnmounted(() => {
 
 .rail-copy span,
 .rail-card small {
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 @media (max-width: 1280px) {

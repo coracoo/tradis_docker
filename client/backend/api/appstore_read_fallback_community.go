@@ -8,10 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func redactEditionAppStoreURL(text string) string {
-	return text
-}
-
 func appStoreEditionTemplateSource() string {
 	return appStoreSourceForURL(getAppStoreCDNURL())
 }

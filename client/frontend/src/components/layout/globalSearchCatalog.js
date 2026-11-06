@@ -1,4 +1,5 @@
 import { settingSections } from '@/views/Settings/settingsSections.js'
+import { sidebarPageLabel } from '@/edition/sharedSidebarCatalog.js'
 
 export const GLOBAL_SEARCH_TYPE_LABELS = {
   container: '容器', compose: 'Compose', image: '镜像', volume: '数据卷', network: '网络',
@@ -14,7 +15,6 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-overview',
     type: 'page',
-    name: '仪表盘',
     description: '查看系统概览与运行状态',
     icon: 'dashboard',
     keywords: ['首页', '概览', '状态'],
@@ -23,7 +23,6 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-containers',
     type: 'page',
-    name: '容器',
     description: '管理 Docker 容器',
     icon: 'container',
     keywords: ['docker', '运行', '服务', '强制停止', '批量操作', '容器更新', '日志', '终端', '健康检查'],
@@ -32,16 +31,14 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-compose',
     type: 'page',
-    name: 'Compose',
     description: '管理 Compose 项目',
     icon: 'compose',
-    keywords: ['项目', 'yaml', 'docker compose', 'git 导入', '同步', '安全更新', '备注', '日志', '批量操作', '强制停止'],
+    keywords: ['项目', 'yaml', 'docker compose', 'git 导入', '同步', '备注', '日志', '批量操作', '强制停止', '部署历史', '操作历史'],
     route: { path: '/compose' }
   },
   {
     id: 'page-images',
     type: 'page',
-    name: '镜像',
     description: '管理镜像与构建缓存',
     icon: 'image',
     keywords: ['image', '缓存', '拉取', '更新检测', '检测更新', '构建缓存', '清理', '导入'],
@@ -50,16 +47,14 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-volumes',
     type: 'page',
-    name: '数据卷',
     description: '管理持久化存储与备份',
     icon: 'database',
-    keywords: ['volume', '卷', '存储', '备份', '使用关系', '清理'],
+    keywords: ['volume', '卷', '存储', '备份', '使用关系', '清理', 'dufs', '文件浏览', '下载文件', '上传文件', '新建目录'],
     route: { path: '/volumes' }
   },
   {
     id: 'page-networks',
     type: 'page',
-    name: '网络',
     description: '管理 Docker 网络',
     icon: 'network',
     keywords: ['network', 'bridge', 'macvlan', '使用关系', '清理'],
@@ -68,7 +63,6 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-ports',
     type: 'page',
-    name: '端口',
     description: '查看端口占用与自动分配范围',
     icon: 'plug',
     keywords: ['port', 'tcp', 'udp', '映射'],
@@ -77,7 +71,6 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-cleanup',
     type: 'page',
-    name: '空间清理',
     description: '评估并清理未使用的 Docker 资源',
     icon: 'brush',
     keywords: ['清理', '空间', '磁盘', 'prune', 'build cache', '缓存'],
@@ -86,7 +79,6 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-navigation',
     type: 'page',
-    name: '导航页',
     description: '维护应用访问入口',
     icon: 'navigation',
     keywords: ['应用导航', '网址', '入口', '隐藏', '自动隐藏', '恢复'],
@@ -95,40 +87,36 @@ export const GLOBAL_SEARCH_PAGES = [
   {
     id: 'page-appstore',
     type: 'page',
-    name: '应用商店',
     description: '浏览和部署应用模板',
     icon: 'store',
-    keywords: ['模板', '安装', '部署', '后台部署', '高级 yaml', '.env', '环境变量'],
+    keywords: ['应用商店', '模板', '安装', '部署', '后台部署', '高级 yaml', '.env', '环境变量'],
     route: { path: '/appstore' }
   },
   {
     id: 'page-tutorials',
     type: 'page',
-    name: '教程中心',
     description: '阅读部署教程',
     icon: 'book-open',
-    keywords: ['教程', '文章', '部署指南'],
+    keywords: ['教程中心', '教程', '文章', '部署指南', 'RSS'],
     route: { path: '/tutorials' }
   },
   {
     id: 'page-scheduled-tasks',
     type: 'page',
-    name: '定时任务',
     description: '管理后台调度任务',
     icon: 'clock',
-    keywords: ['定时', '计划', '调度', 'cron', '执行历史', '应用保护计划'],
+    keywords: ['定时', '计划', '调度', 'cron', '执行历史', '运行记录'],
     route: { path: '/scheduled-tasks' }
   },
   {
     id: 'page-settings',
     type: 'page',
-    name: '设置',
     description: '配置系统与功能服务',
     icon: 'settings',
     keywords: ['配置', '主题', '服务'],
     route: { path: '/settings' }
   }
-]
+].map(page => ({ ...page, name: sidebarPageLabel(page.route.path) }))
 
 export const GLOBAL_SEARCH_ACTIONS = [
   {
@@ -226,11 +214,17 @@ export const GLOBAL_SEARCH_ACTIONS = [
     type: 'action',
     name: '检测镜像更新',
     description: '检查本地镜像是否存在可用更新',
-    icon: 'refresh',
+    icon: 'check-updates',
     keywords: ['镜像更新', '检测更新', 'image update'],
     route: { path: '/images', query: { action: 'check-updates' } }
   },
 ]
+
+const currentSettingKeywords = {
+  ai: ['模型连接', '添加连接', '保存连接', '连接卡片', '测试连接', '默认连接', '获取模型', '服务商', '协议', 'OpenAI', 'Anthropic', 'Gemini'],
+  aiModels: ['模型能力', '工具调用', '流式输出', '思考能力', '上下文窗口', '输出上限'],
+  service: ['Dufs 文件浏览', '文件浏览镜像']
+}
 
 export const GLOBAL_SEARCH_SETTINGS = settingSections.map(section => ({
   id: `setting-${section.key}`,
@@ -238,7 +232,7 @@ export const GLOBAL_SEARCH_SETTINGS = settingSections.map(section => ({
   name: section.label,
   description: `打开设置中的${section.label}`,
   icon: 'settings',
-  keywords: String(section.keywords || '').split(/\s+/).filter(Boolean),
+  keywords: [...String(section.keywords || '').split(/\s+/).filter(Boolean), ...(currentSettingKeywords[section.key] || [])],
   route: { path: '/settings', query: { section: section.key } }
 }))
 

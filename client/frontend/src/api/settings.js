@@ -1,6 +1,6 @@
 // 系统设置 API
 import { get, post, put } from '../utils/request.js'
-import { deploymentDefaultsPath } from '@edition/deployment-defaults'
+import { deploymentDefaultsTargetPath, deploymentDefaultsTargets } from '@edition/deployment-defaults'
 
 /**
  * 获取系统设置
@@ -23,9 +23,11 @@ export const saveSettings = (data) => {
  * 获取全局设置
  * @returns {Promise}
  */
-export const getGlobalSettings = () => {
-  return get('/settings/global')
+export const getGlobalSettings = (options = {}) => {
+  return get('/settings/global', {}, options)
 }
+
+export const getLANAddresses = () => get('/settings/lan-addresses', {}, { timeout: 4000 })
 
 /**
  * 保存全局设置
@@ -40,26 +42,29 @@ export const getKVSetting = (key) => {
   return get(`/settings/kv/${encodeURIComponent(key)}`)
 }
 
-export const setKVSetting = (key, value) => {
-  return post(`/settings/kv/${encodeURIComponent(key)}`, { value })
+export const setKVSetting = (key, value, options = {}) => {
+  return post(`/settings/kv/${encodeURIComponent(key)}`, { value, ...options })
 }
 
-export const getDeploymentDefaults = () => {
-  return get(deploymentDefaultsPath)
+export const getDeploymentDefaults = (target = 'local') => {
+  return get(deploymentDefaultsTargetPath(target))
 }
 
-export const updateDeploymentDefaults = (profile) => {
-  return put(deploymentDefaultsPath, profile)
+export const updateDeploymentDefaults = (profile, target = 'local') => {
+  return put(deploymentDefaultsTargetPath(target), profile)
 }
+export const listDeploymentDefaultTargets = deploymentDefaultsTargets
 
 // 默认导出
 export default {
   get: getSettings,
   save: saveSettings,
   getGlobal: getGlobalSettings,
+  getLANAddresses,
   saveGlobal: saveGlobalSettings,
   getKVSetting,
   setKVSetting,
   getDeploymentDefaults,
+  listDeploymentDefaultTargets,
   updateDeploymentDefaults
 }

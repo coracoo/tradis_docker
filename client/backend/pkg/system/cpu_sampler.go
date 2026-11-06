@@ -78,6 +78,13 @@ func (s *CPUSampler) Current() CPUSnapshot {
 	return s.snapshot
 }
 
+// SampleNow shares the nonblocking delta calculation with the background
+// sampler. The first observation remains unready; no sleep or stress is used.
+func (s *CPUSampler) SampleNow(ctx context.Context) CPUSnapshot {
+	s.sample(ctx, time.Now())
+	return s.Current()
+}
+
 func (s *CPUSampler) Run(ctx context.Context) error {
 	s.sample(ctx, time.Now())
 	ticker := time.NewTicker(s.interval)

@@ -3,7 +3,6 @@ package aihttp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,10 @@ import (
 )
 
 var sharedTransports sync.Map
+
+// MaxRetries counts retries after the first request. All HTTP attempts share
+// the total timeout; this transport never replays business tool side effects.
+const maxHTTPRetries = 2
 
 type ErrorKind string
 
@@ -139,6 +142,7 @@ func (r *StreamResult) Close() error {
 type Client struct {
 	policy     Policy
 	httpClient *http.Client
+	protocol   string
 }
 
 func New(policy Policy) *Client {
@@ -151,15 +155,16 @@ func New(policy Policy) *Client {
 	if policy.MaxRetries < 0 {
 		policy.MaxRetries = 0
 	}
-	if policy.MaxRetries > 1 {
-		policy.MaxRetries = 1
+	if policy.MaxRetries > maxHTTPRetries {
+		policy.MaxRetries = maxHTTPRetries
 	}
 	transport := sharedTransport(policy.ResponseHeaderTimeout)
 	return &Client{
 		policy: policy,
 		httpClient: &http.Client{
-			Transport: transport,
-			Timeout:   0,
+			Transport:     transport,
+			Timeout:       0,
+			CheckRedirect: sameOriginAIRedirect,
 		},
 	}
 }
@@ -186,29 +191,11 @@ func sharedTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 
 func ChatCompletionsURL(rawBaseURL string) (string, error) {
-	baseURL, err := normalizeBaseURL(rawBaseURL)
-	if err != nil {
-		return "", err
-	}
-	return appendAPIPath(baseURL, "/chat/completions")
+	return CompletionURL(rawBaseURL, protocolChat)
 }
 
 func ModelsURL(rawBaseURL string) (string, error) {
-	baseURL, err := normalizeBaseURL(rawBaseURL)
-	if err != nil {
-		return "", err
-	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return "", fmt.Errorf("parse AI base URL: %w", err)
-	}
-	path := strings.TrimRight(parsed.Path, "/")
-	const chatCompletionsPath = "/chat/completions"
-	if strings.HasSuffix(strings.ToLower(path), chatCompletionsPath) {
-		parsed.Path = path[:len(path)-len(chatCompletionsPath)] + "/models"
-		return parsed.String(), nil
-	}
-	return appendAPIPath(baseURL, "/models")
+	return protocolURL(rawBaseURL, "/models")
 }
 
 func appendAPIPath(baseURL, suffix string) (string, error) {
@@ -243,18 +230,26 @@ func normalizeBaseURL(rawBaseURL string) (string, error) {
 }
 
 func (c *Client) ChatCompletions(ctx context.Context, baseURL string, apiKey string, payload any) (*Result, error) {
-	endpoint, err := ChatCompletionsURL(baseURL)
+	endpoint, body, model, err := c.prepareCompletion(baseURL, payload)
 	if err != nil {
 		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
 	}
-	body, err := json.Marshal(payload)
+	result, err := c.doJSON(ctx, http.MethodPost, endpoint, apiKey, body)
 	if err != nil {
-		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
+		return nil, err
 	}
-	return c.doJSON(ctx, http.MethodPost, endpoint, apiKey, body)
+	protocol, _ := selectedProtocol(c.protocol)
+	result.Body, err = normalizeCompletion(result.Body, protocol, endpoint, model)
+	if err != nil {
+		return nil, &Error{Kind: ErrorProvider, Cause: errProtocolContract}
+	}
+	return result, nil
 }
 
 func (c *Client) Models(ctx context.Context, baseURL string, apiKey string) (*Result, error) {
+	if _, err := selectedProtocol(c.protocol); err != nil {
+		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
+	}
 	endpoint, err := ModelsURL(baseURL)
 	if err != nil {
 		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
@@ -263,11 +258,7 @@ func (c *Client) Models(ctx context.Context, baseURL string, apiKey string) (*Re
 }
 
 func (c *Client) OpenChatCompletions(parent context.Context, baseURL string, apiKey string, payload any) (*StreamResult, error) {
-	endpoint, err := ChatCompletionsURL(baseURL)
-	if err != nil {
-		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
-	}
-	body, err := json.Marshal(payload)
+	endpoint, body, model, err := c.prepareCompletion(baseURL, payload)
 	if err != nil {
 		return nil, &Error{Kind: ErrorInvalidRequest, Cause: err}
 	}
@@ -283,9 +274,7 @@ func (c *Client) OpenChatCompletions(parent context.Context, baseURL string, api
 		}
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Content-Type", "application/json")
-		if strings.TrimSpace(apiKey) != "" {
-			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
-		}
+		c.authenticate(req, apiKey)
 
 		resp, requestErr := c.httpClient.Do(req)
 		if requestErr != nil {
@@ -299,6 +288,8 @@ func (c *Client) OpenChatCompletions(parent context.Context, baseURL string, api
 
 		traceID := firstHeader(resp.Header, "x-siliconcloud-trace-id", "x-request-id")
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+			protocol, _ := selectedProtocol(c.protocol)
+			resp = translateCompletionStream(resp, protocol, endpoint, model, cancel)
 			return &StreamResult{
 				Response: resp,
 				TraceID:  traceID,
@@ -342,9 +333,7 @@ func (c *Client) doJSON(parent context.Context, method string, endpoint string, 
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Content-Type", "application/json")
-		if strings.TrimSpace(apiKey) != "" {
-			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
-		}
+		c.authenticate(req, apiKey)
 
 		resp, requestErr := c.httpClient.Do(req)
 		if requestErr != nil {

@@ -82,7 +82,7 @@
 </template>
 
 <script setup>
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import Modal from '@/components/feedback/Modal.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import { generateCompose } from '@/api/aiFree.js'
@@ -110,6 +110,9 @@ const useExistingEnv = ref(true)
 const generating = ref(false)
 const warnings = ref([])
 const notes = ref([])
+let generation = 0, generationController
+function cancelGeneration() { generation++; generationController?.abort(); generating.value = false }
+onBeforeUnmount(cancelGeneration)
 
 // 模板列表
 const templates = [
@@ -121,6 +124,7 @@ const templates = [
 
 // 监听visible变化，打开时重置
 watch(() => props.visible, (newVal) => {
+  cancelGeneration()
   if (newVal) {
     localPrompt.value = ''
     warnings.value = []
@@ -128,9 +132,10 @@ watch(() => props.visible, (newVal) => {
     useExistingCompose.value = true
     useExistingEnv.value = true
   }
-})
+}, { flush: 'sync' })
 
 function handleClose() {
+  cancelGeneration()
   emit('update:visible', false)
 }
 
@@ -140,6 +145,10 @@ function handleInsertTemplate(type) {
 }
 
 async function handleGenerate() {
+  if (generating.value) return
+  const current = ++generation
+  generationController = new AbortController()
+  const originalYaml = props.currentYaml, originalEnv = props.currentEnv
   const prompt = String(localPrompt.value || '').trim()
   if (!prompt) {
     uiStore.toastWarning('请先输入需求描述')
@@ -155,7 +164,9 @@ async function handleGenerate() {
       prompt,
       existingCompose: useExistingCompose.value ? String(props.currentYaml || '') : '',
       existingDotenv: useExistingEnv.value ? String(props.currentEnv || '') : ''
-    })
+    }, { signal: generationController.signal })
+    if (current !== generation || !props.visible) return
+    if (props.currentYaml !== originalYaml || props.currentEnv !== originalEnv) { uiStore.toastWarning('配置已修改，请重新生成'); return }
     
     const data = res || {}
     const yaml = String(data.composeYaml || '').trim()
@@ -179,9 +190,9 @@ async function handleGenerate() {
     emit('generated', { yaml: resultYaml, env: resultEnv })
     handleClose()
   } catch (error) {
-    uiStore.toastError('生成失败: ' + (error.message || '未知错误'))
+    if (current === generation) uiStore.toastError('生成失败，请重试')
   } finally {
-    generating.value = false
+    if (current === generation) generating.value = false
   }
 }
 </script>
@@ -197,7 +208,7 @@ async function handleGenerate() {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section-size);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 12px;
@@ -229,8 +240,8 @@ async function handleGenerate() {
 }
 
 .template-btn:hover {
-  border-color: var(--color-primary-300);
-  background: var(--bg-secondary);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
 }
 
 .template-icon {
@@ -240,8 +251,8 @@ async function handleGenerate() {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
 }
 
 .template-name {
@@ -307,12 +318,12 @@ async function handleGenerate() {
 
 .ai-alerts.warning {
   background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 .ai-alerts.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
 }
 
 .alert-title {
@@ -337,10 +348,10 @@ async function handleGenerate() {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 16px;
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   border: none;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -351,8 +362,10 @@ async function handleGenerate() {
 }
 
 .ai-generate-btn:hover:not(:disabled) {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
 }
+
+.ai-generate-btn:active:not(:disabled) { background: var(--action-primary-active); }
 
 .ai-generate-btn:disabled {
   opacity: 0.6;
@@ -362,8 +375,8 @@ async function handleGenerate() {
 .spinner {
   width: 16px;
   height: 16px;
-  border: 2px solid var(--white-30);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -373,7 +386,7 @@ async function handleGenerate() {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
@@ -391,12 +404,12 @@ async function handleGenerate() {
 }
 
 .action-btn.secondary {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-secondary);
 }
 
 .action-btn.secondary:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   color: var(--text-primary);
 }
 </style>

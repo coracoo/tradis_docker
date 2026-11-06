@@ -6,7 +6,9 @@
     "dockerpanel/backend/pkg/remoteagent",
     "dockerpanel/backend/pkg/remotedeployment",
     "dockerpanel/backend/pkg/remoteresource",
+    "dockerpanel/backend/pkg/projectmigration",
     "dockerpanel/backend/pkg/protection",
-    "dockerpanel/backend/pkg/updateflow"
+    "dockerpanel/backend/pkg/updateflow",
+    "dockerpanel/backend/pkg/nasbutler"
   ]
 }

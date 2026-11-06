@@ -206,6 +206,15 @@ func loadDockerNetworkConfig(ctx context.Context) resolvedDockerNetworkConfig {
 // SyncHostDockerNetworkConfig reconciles the editable daemon configuration and
 // effective Docker runtime state into the database fallback on every startup.
 func SyncHostDockerNetworkConfig(ctx context.Context) error {
+	qnap, err := readQNAPDockerProxy(ctx)
+	if err != nil {
+		return err
+	}
+	// Container Station owns its launcher. Never overwrite a pending saved proxy
+	// with the old daemon's effective values in the generic database fallback.
+	if qnap != nil {
+		return nil
+	}
 	resolved := loadDockerNetworkConfig(ctx)
 	if !resolved.HostAvailable {
 		return fmt.Errorf("宿主机 Docker 网络配置不可用")

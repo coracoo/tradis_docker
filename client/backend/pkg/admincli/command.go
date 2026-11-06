@@ -13,6 +13,9 @@ import (
 )
 
 func Run(args []string, in io.Reader, out io.Writer) (bool, error) {
+	if len(args) > 0 && args[0] == "database" {
+		return true, runDatabaseCommand(args[1:], out)
+	}
 	if len(args) == 0 || args[0] != "admin" {
 		return false, nil
 	}

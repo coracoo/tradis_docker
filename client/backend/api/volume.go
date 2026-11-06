@@ -24,6 +24,9 @@ func RegisterVolumeRoutes(r *gin.RouterGroup) {
 		group.POST("/browse/:sid/heartbeat", volumeBrowseHeartbeat)
 		group.POST("/browse/:sid/close", volumeBrowseClose)
 		group.Any("/browse/:sid/fb/*path", volumeBrowseProxy)
+		for _, method := range []string{"PROPFIND", "MKCOL", "MOVE", "COPY", "CHECKAUTH"} {
+			group.Handle(method, "/browse/:sid/fb/*path", volumeBrowseProxy)
+		}
 	}
 }
 
@@ -57,15 +60,6 @@ func pruneVolumes(c *gin.Context) {
 		"spaceReclaimed": pruneReport.SpaceReclaimed,
 		"report":         pruneReport,
 	})
-}
-
-// 辅助函数：获取卷名列表
-func getVolumeNames(volumes []*volume.Volume) []string {
-	names := make([]string, len(volumes))
-	for i, v := range volumes {
-		names[i] = v.Name
-	}
-	return names
 }
 
 // 定义一个自定义的卷信息结构体，包含容器使用信息

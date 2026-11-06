@@ -10,8 +10,11 @@
           :is="clickable ? 'button' : 'div'"
           :type="clickable ? 'button' : undefined"
           class="resource-relation-list__button"
-          :class="{ clickable }"
-          @click="clickable && $emit('select', item)"
+          :class="{ clickable, 'is-selected': selectedId === item.id }"
+          :disabled="clickable ? disabled : undefined"
+          :aria-current="clickable && selectedId === item.id ? 'true' : undefined"
+          :aria-label="item.actionLabel"
+          @click="clickable && !disabled && $emit('select', item)"
         >
           <span class="resource-relation-list__icon">
             <DynamicIcon :name="icon" :size="14" />
@@ -31,6 +34,8 @@
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 
 defineProps({
+  selectedId: { type: String, default: '' },
+  disabled: { type: Boolean, default: false },
   title: {
     type: String,
     default: '关联容器'
@@ -69,9 +74,9 @@ defineEmits(['select'])
   justify-content: space-between;
   gap: 8px;
   color: var(--ops-muted, var(--text-secondary));
-  font-size: 0.71875rem;
-  font-weight: 800;
-  letter-spacing: 0.05em;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
+  letter-spacing: 0;
   text-transform: uppercase;
 }
 
@@ -81,7 +86,7 @@ defineEmits(['select'])
   border-radius: 999px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   text-align: center;
 }
 
@@ -106,10 +111,10 @@ defineEmits(['select'])
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 42px;
+  min-height: 64px;
   padding: 5px 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--control-radius);
   background: transparent;
   text-align: left;
 }
@@ -120,13 +125,20 @@ defineEmits(['select'])
 
 .resource-relation-list__button.clickable:hover,
 .resource-relation-list__button.clickable:focus-visible {
-  outline: none;
   background: var(--resource-row-hover, var(--bg-secondary));
+}
+
+.resource-relation-list__button.clickable:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .resource-relation-list li:last-child {
   border-bottom: 0;
 }
+
+.resource-relation-list__button.is-selected { background: var(--sidebar-selected); }
+.resource-relation-list__button:disabled { cursor: default; opacity: .6; }
 
 .resource-relation-list__icon {
   width: 28px;
@@ -134,9 +146,9 @@ defineEmits(['select'])
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--color-primary-500) 10%, var(--bg-elevated));
-  color: var(--color-primary-600);
+  border-radius: var(--control-radius);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
 }
 
 .resource-relation-list__copy {
@@ -154,14 +166,14 @@ defineEmits(['select'])
 
 .resource-relation-list__copy strong {
   color: var(--ops-ink, var(--text-primary));
-  font-size: 0.78125rem;
+  font-size: var(--text-body-size);
   font-weight: 650;
 }
 
 .resource-relation-list__copy small {
   color: var(--ops-muted, var(--text-secondary));
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .resource-relation-list > p {

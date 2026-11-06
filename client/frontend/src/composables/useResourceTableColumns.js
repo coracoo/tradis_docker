@@ -7,6 +7,14 @@ const DEFAULT_WIDTH = 140
 const MIN_WIDTH = 54
 const GRID_GAP = 8
 const TABLE_CHROME_WIDTH = 44
+// Apply the approved default order once; subsequent user reordering is retained.
+const COLUMN_ORDER_REVISIONS = { 'containers-v2': 1, 'images-v3': 1, 'volumes-v2': 1 }
+// Array widths were stored in source order before columns acquired stable keys.
+const LEGACY_COLUMN_KEYS = {
+  'containers-v2': ['check', 'name', 'image', 'remark', 'status', 'resources', 'ports', 'actions'],
+  'images-v3': ['check', 'name', 'status', 'update', 'size', 'created', 'actions'],
+  'volumes-v2': ['check', 'name', 'driver', 'mountpoint', 'containers', 'created', 'actions']
+}
 
 let persistenceQueue = Promise.resolve()
 
@@ -113,7 +121,9 @@ export function useResourceTableColumns(columnsSource, tableKeySource) {
     ])
     const savedColumns = columnSettings[tableKey.value]
     if (savedColumns && typeof savedColumns === 'object') {
-      order.value = Array.isArray(savedColumns.order) ? savedColumns.order.map(String) : []
+      const revision = COLUMN_ORDER_REVISIONS[tableKey.value]
+      const keepSavedOrder = !revision || savedColumns.orderRevision === revision
+      order.value = keepSavedOrder && Array.isArray(savedColumns.order) ? savedColumns.order.map(String) : []
       hidden.value = new Set(Array.isArray(savedColumns.hidden) ? savedColumns.hidden.map(String) : [])
       const validKeys = sourceColumns.value.map(column => column.key)
       if (validKeys.length > 0 && validKeys.every(key => hidden.value.has(key))) {
@@ -125,14 +135,16 @@ export function useResourceTableColumns(columnsSource, tableKeySource) {
     if (Array.isArray(savedWidths)) {
       const keys = sourceColumns.value.map(column => column.key)
       const savedOrder = Array.isArray(savedColumns?.order)
-        ? savedColumns.order.map(String).filter(key => keys.includes(key))
+        ? savedColumns.order.map(String)
         : []
-      let legacyKeys = keys
-      if (savedOrder.length === savedWidths.length && savedOrder.length < keys.length) {
-        const previousKeys = new Set(savedOrder)
-        legacyKeys = keys.filter(key => previousKeys.has(key))
-      } else if (keys[0] === 'check' && savedWidths.length === keys.length - 1) {
-        legacyKeys = keys.slice(1)
+      let legacyKeys = LEGACY_COLUMN_KEYS[tableKey.value] || keys
+      const savedVisibleOrder = savedOrder.filter(key => !hidden.value.has(key))
+      if (savedOrder.length === savedWidths.length && savedOrder.length > 0) {
+        legacyKeys = savedOrder
+      } else if (savedVisibleOrder.length === savedWidths.length && savedVisibleOrder.length > 0) {
+        legacyKeys = savedVisibleOrder
+      } else if (legacyKeys[0] === 'check' && savedWidths.length === legacyKeys.length - 1) {
+        legacyKeys = legacyKeys.slice(1)
       }
       widths.value = Object.fromEntries(legacyKeys.map((key, index) => [key, savedWidths[index]]))
       explicitWidths.value = savedWidths.length === legacyKeys.length && legacyKeys.length > 0
@@ -147,6 +159,7 @@ export function useResourceTableColumns(columnsSource, tableKeySource) {
   function persistColumns() {
     if (!tableKey.value) return Promise.resolve()
     const entry = {
+      ...(COLUMN_ORDER_REVISIONS[tableKey.value] ? { orderRevision: COLUMN_ORDER_REVISIONS[tableKey.value] } : {}),
       order: orderedColumns.value.map(column => column.key),
       hidden: orderedColumns.value
         .filter(column => hidden.value.has(column.key))

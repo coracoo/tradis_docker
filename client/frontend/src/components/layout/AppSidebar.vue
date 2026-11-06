@@ -53,7 +53,8 @@
 
     <!-- 导航菜单 -->
     <nav class="sidebar-nav" aria-label="侧边导航菜单">
-      <div v-for="section in sidebarCatalog" :key="section.key" class="nav-section">
+      <SlidingSelectionIndicator active-selector=".nav-item[aria-current='page']" />
+      <div v-for="section in sidebarPreferences.visibleCatalog" :key="section.key" class="nav-section">
         <div class="nav-section-title" v-show="!collapsed">{{ section.title }}</div>
         <ul class="nav-list">
           <li
@@ -78,26 +79,15 @@
       </div>
     </nav>
 
-    <!-- 底部状态 -->
+    <!-- 版本信息 -->
     <div class="sidebar-footer" v-show="!collapsed">
       <div class="footer-status">
-        <div class="footer-status-row">
-          <div
-            class="status-item"
-            :title="appStoreTooltip"
-            :aria-label="appStoreTooltip"
-          >
-            <span :class="['status-dot', `is-${appStoreIndicatorTone}`]" />
-            <span class="status-text">商城 {{ appStoreIndicatorLabel }}</span>
-          </div>
-        <span v-if="isFullEdition && showNewVersion" class="update-badge">有新版</span>
-        </div>
-        <button v-if="isFullEdition" class="version-info" type="button" title="查看版本与更新内容" @click="updateDrawerVisible = true">
+        <button v-if="isFullEdition" class="version-info" type="button" :title="versionHint" :aria-label="versionHint" @click="updateDrawerVisible = true">
           <span class="version-cell">
             <span class="version-label">本地</span>
             <span class="version-value">{{ localVersionText }}</span>
           </span>
-          <span class="version-cell">
+          <span class="version-cell" :class="{ 'has-update': showNewVersion }">
             <span class="version-label">服务端</span>
             <span class="version-value">{{ serverVersionText }}</span>
           </span>
@@ -125,15 +115,16 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import appStoreApi from '@/api/appstore.js'
 import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import { useUiStore } from '@/stores/ui.js'
-import { sidebarCatalog } from '@edition/sidebar-catalog'
+import { useSidebarPreferencesStore } from '@/stores/sidebarPreferences.js'
 import { UpdateDrawer, loadSidebarVersionStatus, checkSidebarVersionStatus } from '@edition/sidebar-update'
 import { remoteTargetNavigationReason } from '@edition/remote-navigation'
 import DynamicIcon from '../ui/DynamicIcon.vue'
+import SlidingSelectionIndicator from '../ui/SlidingSelectionIndicator.vue'
+import { useToast } from '@/composables/useToast.js'
 
 const props = defineProps({
   collapsed: {
@@ -151,12 +142,9 @@ const emit = defineEmits(['toggle-collapse', 'close'])
 const route = useRoute()
 const router = useRouter()
 const uiStore = useUiStore()
+const sidebarPreferences = useSidebarPreferencesStore()
 const isFullEdition = __TRADIS_EDITION__ === 'full'
 const { isRemoteEnvironment } = useEnvironmentContext()
-// 商城连接状态
-const appStoreStatus = ref(appStoreApi.normalizeAppStoreStatus())
-let pingTimer = null
-
 // 版本信息
 const localVersion = ref('')
 const serverVersion = ref('')
@@ -168,7 +156,7 @@ let versionTimer = null
 
 const localVersionText = computed(() => {
   const v = String(localVersion.value || '').trim()
-  if (!v) return 'v0.9.8' // x-release-please-version
+  if (!v) return 'v0.9.9' // x-release-please-version
   return v.startsWith('v') ? v : `v${v}`
 })
 
@@ -185,25 +173,9 @@ const showNewVersion = computed(() => {
   return hasNewVersion.value
 })
 
-const appStoreIndicatorTone = computed(() => appStoreStatus.value?.level || 'error')
-
-const appStoreIndicatorLabel = computed(() => {
-  if (appStoreStatus.value?.connected && appStoreStatus.value?.cdnConfigured) return 'CDN'
-  if (appStoreStatus.value?.originConfigured) return '源站'
-  if (appStoreStatus.value?.connected) return '缓存'
-  return '离线'
-})
-
-const appStoreTooltip = computed(() => {
-  const parts = [
-    `状态：${appStoreStatus.value?.label || '未知'}`,
-    `模式：${appStoreStatus.value?.modeLabel || '未知'}`
-  ]
-  if (appStoreStatus.value?.summary) {
-    parts.push(`详情：${appStoreStatus.value.summary}`)
-  }
-  return parts.join('\n')
-})
+const versionHint = computed(() => showNewVersion.value
+  ? `有新版本 ${serverVersionText.value}，本地 ${localVersionText.value}，查看更新内容`
+  : `本地 ${localVersionText.value}，服务端 ${serverVersionText.value}，查看版本与更新内容`)
 
 // 判断是否激活
 function isActive(path) {
@@ -263,18 +235,6 @@ function closeSidebar() {
   emit('close')
 }
 
-// 检测商城连接
-const pingAppStore = async () => {
-  try {
-    appStoreStatus.value = await appStoreApi.getStatus()
-  } catch (e) {
-    appStoreStatus.value = appStoreApi.normalizeAppStoreStatus({
-      state: 'offline',
-      summary: '无法获取应用商店状态'
-    })
-  }
-}
-
 // 加载版本信息
 const loadVersionStatusFromDB = async () => {
   if (!isFullEdition) return
@@ -302,15 +262,18 @@ const refreshVersionStatus = async () => {
     serverVersion.value = status?.serverVersion ? String(status.serverVersion) : ''
     hasNewVersion.value = !!status?.hasNewVersion
     versionStatus.value = status || {}
+  } catch (err) {
+    useToast().error(err.message || '发布记录刷新失败，保留上次结果')
   } finally {
     versionRefreshing.value = false
   }
 }
 
+watch(updateDrawerVisible, visible => { if (visible) refreshVersionStatus() })
+
 // 生命周期
 onMounted(() => {
-  pingAppStore()
-  pingTimer = setInterval(pingAppStore, 15000)
+  sidebarPreferences.load()
   if (isFullEdition) {
     loadVersionStatusFromDB()
     versionTimer = setInterval(loadVersionStatusFromDB, 60000)
@@ -318,7 +281,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (pingTimer) clearInterval(pingTimer)
   if (versionTimer) clearInterval(versionTimer)
 })
 </script>
@@ -331,17 +293,15 @@ onUnmounted(() => {
   bottom: 0;
   width: 260px;
   background: var(--sidebar-bg);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  border-right: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--sidebar-line);
   color: var(--sidebar-ink);
   font-family: var(--font-sans);
   display: flex;
   flex-direction: column;
   z-index: 100;
   transition:
-    width var(--motion-duration-fast) var(--motion-ease-out),
-    transform var(--motion-duration-fast) var(--motion-ease-out);
+    width var(--shell-transition-duration) ease,
+    transform var(--shell-transition-duration) ease;
 }
 
 .sidebar-collapsed {
@@ -354,11 +314,14 @@ onUnmounted(() => {
 
 /* Logo 区域 */
 .sidebar-header {
-  height: 72px;
+  height: var(--shell-header-height);
+  flex: 0 0 var(--shell-header-height);
   display: flex;
   align-items: center;
   justify-content: flex-start;
   padding: 0 16px;
+  background: transparent;
+  color: var(--sidebar-ink);
 }
 
 .sidebar-collapsed .sidebar-header {
@@ -376,16 +339,20 @@ onUnmounted(() => {
   transition: background-color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.logo:hover,
-  .logo:focus-visible {
-  background-color: var(--bg-secondary);
-  outline: none;
-  box-shadow: 0 0 0 2px var(--color-primary-500);
+.logo:hover {
+  background-color: var(--sidebar-hover);
+}
+
+.logo:focus-visible,
+.nav-item:focus-visible,
+.version-info:focus-visible {
+  outline: 2px solid var(--sidebar-focus);
+  outline-offset: 2px;
 }
 
 .logo-icon {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -400,8 +367,8 @@ onUnmounted(() => {
 }
 
 .logo-text {
-  font-size: 1.15rem;
-  font-weight: 800;
+  font-size: 18px;
+  font-weight: 700;
   line-height: 1.1;
   color: var(--sidebar-ink);
   letter-spacing: 0;
@@ -414,32 +381,27 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--sidebar-line);
   border-radius: 8px;
   color: var(--sidebar-muted);
   background: var(--bg-elevated);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--sidebar-ink) 10%, transparent);
+  box-shadow: var(--surface-shadow);
   cursor: pointer;
   transition:
     border-color 0.16s ease,
     background-color 0.16s ease,
-    color 0.16s ease,
-    transform 0.16s ease;
+    color 0.16s ease;
 }
 
 .sidebar-expand-btn:hover {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-50);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
   color: var(--sidebar-ink);
 }
 
 .sidebar-expand-btn:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px var(--focus-ring);
-}
-
-.sidebar-expand-btn:active {
-  transform: scale(0.94);
+  box-shadow: 0 0 0 3px var(--sidebar-focus);
 }
 
 .collapse-btn {
@@ -452,14 +414,13 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--sidebar-line);
   border-radius: 0 7px 7px 0;
   color: var(--sidebar-muted);
-  background: var(--bg-elevated);
+  background: var(--sidebar-hover);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--sidebar-ink) 12%, transparent);
   cursor: pointer;
   transition:
-    transform 0.16s ease,
     border-color 0.16s ease,
     background-color 0.16s ease,
     color 0.16s ease,
@@ -468,38 +429,38 @@ onUnmounted(() => {
 }
 
 .collapse-btn:hover {
-  border-color: var(--color-primary-300);
-  background-color: var(--color-primary-50);
+  border-color: var(--sidebar-muted);
+  background-color: var(--sidebar-hover);
   color: var(--sidebar-ink);
-  transform: translateX(2px);
 }
 
 .collapse-btn:focus-visible {
   outline: none;
-  border-color: var(--color-primary-400);
+  border-color: var(--sidebar-muted);
   box-shadow:
     0 2px 8px color-mix(in srgb, var(--sidebar-ink) 12%, transparent),
-    0 0 0 3px var(--focus-ring);
-}
-
-.collapse-btn:active {
-  transform: translateX(1px) scale(0.96);
+    0 0 0 3px var(--sidebar-focus);
 }
 
 /* 导航菜单 */
 .sidebar-nav {
+  --selection-indicator-bg: var(--sidebar-selected);
+  position: relative;
+  isolation: isolate;
   flex: 1;
   overflow-y: auto;
   padding: 12px 0;
 }
 
 .nav-section {
+  position: relative;
+  z-index: 1;
   margin-bottom: 10px;
 }
 
 .nav-section-title {
   padding: 12px 20px 7px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   color: var(--sidebar-muted);
   text-transform: uppercase;
@@ -519,53 +480,37 @@ onUnmounted(() => {
   min-height: 40px;
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   color: var(--sidebar-ink);
   cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
+  transition: background-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out);
   margin-bottom: 4px;
   position: relative;
   user-select: none;
 }
 
-.nav-item:hover,
-  .nav-item:focus-visible {
-  border-color: var(--border-subtle);
-  background-color: var(--bg-elevated);
+.nav-item:hover {
+  background: var(--sidebar-hover);
   color: var(--sidebar-ink);
   transform: none;
-  outline: none;
   box-shadow: none;
 }
 
-/* P2: 导航项 active 态微反馈 */
 .nav-item:active:not(.nav-item-active) {
-  transform: scale(0.98);
-  background-color: var(--border-subtle);
+  background-color: var(--sidebar-hover);
 }
 
 .nav-item-active {
-  border-color: var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--sidebar-ink);
-  box-shadow: inset 3px 0 0 var(--color-primary-500);
+  border-color: transparent;
+  background: transparent;
+  color: var(--sidebar-selected-fg, var(--sidebar-ink));
+  font-weight: 600;
 }
 
-.nav-item-active:hover,
-  .nav-item-active:focus-visible {
-  border-color: var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--sidebar-ink);
-  transform: none;
-  outline: none;
-  box-shadow:
-    inset 3px 0 0 var(--color-primary-500),
-    0 0 0 2px var(--focus-ring);
-}
-
-.nav-item-active:active {
-  transform: scale(0.98);
-  box-shadow: inset 3px 0 0 var(--color-primary-500);
+.nav-item-active:hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--sidebar-selected-fg, var(--sidebar-ink));
 }
 
 .nav-item-disabled,
@@ -600,75 +545,31 @@ onUnmounted(() => {
   text-overflow: ellipsis;
 }
 
+.nav-item-active .nav-label { font-weight: 600; }
+
 /* 底部状态 */
 .sidebar-footer {
   flex: 0 0 auto;
-  padding: 8px 14px 14px;
+  padding: 12px 14px 14px;
   border-top: 0;
   background: transparent;
 }
 
 .footer-status {
-  padding: 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--bg-elevated);
+  padding: 0;
+  border-top: 0;
+  background: transparent;
   font-size: 0.75rem;
   color: var(--sidebar-muted);
-}
-
-.footer-status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  margin-bottom: 8px;
 }
 
 .edition-label {
   display: block;
   margin-top: 8px;
-  color: var(--text-tertiary);
-  font-size: 0.65rem;
-}
-
-.status-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-danger-500);
-  flex-shrink: 0;
-}
-
-.status-dot.is-success {
-  background: var(--color-success-500);
-  box-shadow: 0 0 0 4px var(--ring-success);
-}
-
-.status-dot.is-warning {
-  background: var(--color-warning-500);
-  box-shadow: 0 0 0 4px var(--ring-warning);
-}
-
-.status-dot.is-error {
-  background: var(--color-danger-500);
-  box-shadow: 0 0 0 4px var(--ring-danger);
-}
-
-.status-text {
-  overflow: hidden;
-  color: var(--sidebar-muted);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-meta-size);
+  border-radius: 6px;
+  background: transparent;
 }
 
 .version-info {
@@ -676,25 +577,19 @@ onUnmounted(() => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 8px;
   margin: 0;
   border: 0;
   border-radius: 8px;
-  color: inherit;
-  background: var(--bg-primary);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--sidebar-hover) 45%, var(--sidebar-bg));
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--motion-duration-quick) var(--motion-ease-out), transform var(--motion-duration-quick) var(--motion-ease-out);
+  transition: background-color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.version-info:hover,
-.version-info:focus-visible {
-  background: var(--bg-tertiary);
-  outline: none;
-}
-
-.version-info:active {
-  transform: scale(0.98);
+.version-info:hover {
+  background: var(--sidebar-hover);
 }
 
 .version-cell {
@@ -710,30 +605,23 @@ onUnmounted(() => {
 }
 
 .version-label {
-  color: var(--sidebar-subtle);
-  font-size: 0.625rem;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .version-value {
   overflow: hidden;
-  color: var(--sidebar-muted);
+  color: var(--text-primary);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6875rem;
+  font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.update-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 6px;
-  background: linear-gradient(135deg, var(--color-accent-500), var(--color-accent-600));
-  color: var(--text-inverse);
-  font-size: 0.625rem;
-  font-weight: 600;
-  border-radius: 4px;
-  white-space: nowrap;
+.version-cell.has-update .version-label,
+.version-cell.has-update .version-value {
+  color: var(--status-danger-fg);
 }
 
 /* 移动端遮罩 */
@@ -745,7 +633,7 @@ onUnmounted(() => {
 @media (max-width: 768px) {
   .sidebar {
     transform: translateX(-100%);
-    transition: transform var(--motion-duration-panel) var(--motion-ease-out);
+    transition: transform var(--shell-transition-duration) ease;
   }
 
   .sidebar:not(.sidebar-hidden) {

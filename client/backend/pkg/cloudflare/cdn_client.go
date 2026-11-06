@@ -26,20 +26,22 @@ type CDNClient struct {
 
 // TemplateManifest 模板清单 (列表视图)
 type TemplateManifest struct {
-	ID              uint   `json:"id"`
-	SortOrder       int    `json:"sort_order"`
-	Name            string `json:"name"`
-	Category        string `json:"category"`
-	Description     string `json:"description"`
-	Version         string `json:"version"`
-	Logo            string `json:"logo"`
-	Website         string `json:"website"`
-	DeploymentCount int    `json:"deployment_count"`
-	File            string `json:"file"`
+	Architectures   []string `json:"architectures,omitempty"`
+	ID              uint     `json:"id"`
+	SortOrder       int      `json:"sort_order"`
+	Name            string   `json:"name"`
+	Category        string   `json:"category"`
+	Description     string   `json:"description"`
+	Version         string   `json:"version"`
+	Logo            string   `json:"logo"`
+	Website         string   `json:"website"`
+	DeploymentCount int      `json:"deployment_count"`
+	File            string   `json:"file"`
 }
 
 // TemplateDetail 模板详情
 type TemplateDetail struct {
+	Architectures      []string                              `json:"architectures,omitempty"`
 	ID                 uint                                  `json:"id"`
 	SortOrder          int                                   `json:"sort_order"`
 	Name               string                                `json:"name"`
@@ -89,6 +91,15 @@ func NewCDNClient(baseURL string) *CDNClient {
 			Timeout: 10 * time.Second,
 		},
 	}
+}
+
+// AssetBaseURL returns the normalized configured source, including GitHub's
+// repository path. Callers can bind local image caches to the same source.
+func (c *CDNClient) AssetBaseURL() string {
+	if c.sourceErr != nil {
+		return ""
+	}
+	return c.baseURL
 }
 
 func (c *CDNClient) shouldUseOptimizedIP(path string) bool {

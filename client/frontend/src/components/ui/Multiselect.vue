@@ -260,11 +260,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 40px;
+  min-height: var(--control-height);
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background: var(--bg-secondary);
+  background: var(--bg-elevated);
+  font-family: inherit;
+  font-size: var(--text-body-size);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
@@ -274,7 +276,7 @@ onBeforeUnmount(() => {
 }
 
 .multiselect-input:focus-visible {
-  outline: 2px solid var(--color-primary-300);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -299,8 +301,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
   font-size: 0.8125rem;
   border-radius: 6px;
 }
@@ -317,7 +319,7 @@ onBeforeUnmount(() => {
 }
 
 .tag-remove:hover {
-  background: var(--color-primary-200);
+  background: var(--bg-hover);
 }
 
 .tag-remove svg {
@@ -371,17 +373,19 @@ onBeforeUnmount(() => {
 
 .search-input {
   width: 100%;
-  height: 32px;
+  min-height: var(--control-height-sm);
   padding: 0 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
 }
 
 .search-input:focus {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
   border-color: var(--color-primary-500);
 }
 
@@ -409,7 +413,8 @@ onBeforeUnmount(() => {
 }
 
 .option.is-selected {
-  color: var(--color-primary-600);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .checkbox {
@@ -424,9 +429,9 @@ onBeforeUnmount(() => {
 }
 
 .option.is-selected .checkbox {
-  background: var(--color-primary-500);
-  border-color: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .checkbox svg {
@@ -466,7 +471,7 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   background: transparent;
   border: none;
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   font-size: 0.8125rem;
   cursor: pointer;
   border-radius: 4px;
@@ -496,7 +501,7 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   background: transparent;
   border: none;
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
   font-size: 0.8125rem;
   cursor: pointer;
   border-radius: 4px;

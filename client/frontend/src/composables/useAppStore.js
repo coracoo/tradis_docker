@@ -1,13 +1,16 @@
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onScopeDispose, getCurrentScope } from 'vue'
 import {
   getAppDetail,
   getApps,
   getAppsMeta,
   getAppsMetaStatus,
   getStatus,
+  getAppStorePlatform,
   normalizeAppStoreStatus
 } from '../api/appstore.js'
 import { appStoreDeploymentMetrics } from '@edition/appstore-deployment-metrics'
+import { useEnvironmentContext } from './useEnvironmentContext.js'
+import { containerPlatformCompatibility } from '../utils/containerPlatform.js'
 
 const CACHE_KEY = 'appstore_apps_cache'
 const CACHE_TIME_KEY = 'appstore_cache_time'
@@ -69,9 +72,25 @@ const categoryMap = {
 }
 
 export function useAppStore() {
+  let detailGeneration = 0
+  if (getCurrentScope()) onScopeDispose(() => { detailGeneration++ })
   // 状态
   const loading = ref(false)
   const apps = ref([])
+  const targetArchitecture = ref('')
+  const { environmentId } = useEnvironmentContext()
+  let platformRequest = 0
+  watch(environmentId, async (id) => {
+    detailGeneration++
+    const request = ++platformRequest
+    targetArchitecture.value = ''
+    try {
+      const result = await getAppStorePlatform(id)
+      if (request === platformRequest) targetArchitecture.value = result?.architecture || ''
+    } catch {
+      // A disconnected target stays unknown; it must not hide the catalog.
+    }
+  }, { immediate: true })
   const appStoreStatus = ref(normalizeAppStoreStatus())
   const statusLoading = ref(false)
   const appStoreMetaStatus = ref({
@@ -109,6 +128,15 @@ export function useAppStore() {
     ...appStoreDeploymentMetrics.sortOptions
   ]
 
+  try {
+    const saved = localStorage.getItem('appstore_sort')
+    if (sortOptionsList.some(option => option.value === saved)) {
+      sortValue.value = saved
+      const [key, order] = saved.split(':')
+      currentSort.value = { key, order }
+    }
+  } catch { /* Browser storage may be unavailable. */ }
+
   // 当前排序标签
   const sortLabel = computed(() => {
     const opt = sortOptionsList.find(o => o.value === sortValue.value)
@@ -124,12 +152,14 @@ export function useAppStore() {
     return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER
   }
 
+  const compatibleApps = computed(() => apps.value.filter(app => containerPlatformCompatibility(targetArchitecture.value, app.architectures) !== 'unsupported'))
+
   // 分类列表
   const categories = computed(() => {
-    const cats = [{ id: 'all', name: '全部', count: apps.value.length }]
+    const cats = [{ id: 'all', name: '全部', count: compatibleApps.value.length }]
     const catMap = new Map()
     
-    apps.value.forEach(app => {
+    compatibleApps.value.forEach(app => {
       const cat = app.category || '其他'
       catMap.set(cat, (catMap.get(cat) || 0) + 1)
     })
@@ -143,7 +173,7 @@ export function useAppStore() {
 
   // 筛选和排序后的应用（不分页）
   const sortedApps = computed(() => {
-    let result = apps.value
+    let result = compatibleApps.value
     
     // 分类筛选
     if (selectedCategory.value !== 'all') {
@@ -471,6 +501,7 @@ export function useAppStore() {
 
   // 获取应用详情
   async function fetchAppDetail(appId) {
+    const current = detailGeneration
     detailLoading.value = true
     try {
       const detail = await getAppDetail(appId).catch(() => null)
@@ -479,14 +510,16 @@ export function useAppStore() {
       console.error('获取应用详情失败:', error)
       return null
     } finally {
-      detailLoading.value = false
+      if (current === detailGeneration) detailLoading.value = false
     }
   }
 
   // 打开应用详情
   async function openAppDetail(app) {
+    const current = ++detailGeneration
     selectedApp.value = app
     const detail = await fetchAppDetail(app.id)
+    if (current !== detailGeneration) return null
     // 合并详情数据
     if (detail) {
       selectedApp.value = { ...app, ...detail }
@@ -521,9 +554,11 @@ export function useAppStore() {
 
   // 排序变更处理
   function handleSortChange(value) {
+    if (!sortOptionsList.some(option => option.value === value)) return
     sortValue.value = value
     const [key, order] = value.split(':')
     currentSort.value = { key, order }
+    try { localStorage.setItem('appstore_sort', value) } catch { /* Keep the current selection. */ }
     resetPagination()
   }
 
@@ -544,7 +579,7 @@ export function useAppStore() {
   }
 
   // 监听分类变化，重置分页
-  watch(selectedCategory, () => {
+  watch([selectedCategory, targetArchitecture], () => {
     resetPagination()
   })
 
@@ -565,6 +600,7 @@ export function useAppStore() {
     // 状态
     loading,
     apps,
+    targetArchitecture,
     appStoreStatus,
     statusLoading,
     appStoreMetaStatus,

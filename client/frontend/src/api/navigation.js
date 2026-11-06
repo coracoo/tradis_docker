@@ -1,6 +1,11 @@
 // 导航管理 API
 import { get, post, put, del } from '../utils/request.js'
 
+export const listNavigationCategories = () => get('/navigation/categories')
+export const createNavigationCategory = name => post('/navigation/categories', { name })
+export const renameNavigationCategory = (name, newName) => put('/navigation/categories', { name, newName })
+export const removeNavigationCategory = name => del(`/navigation/categories?name=${encodeURIComponent(name)}`)
+
 /**
  * 获取应用列表
  * @param {Object} params - 查询参数 { includeDeleted }

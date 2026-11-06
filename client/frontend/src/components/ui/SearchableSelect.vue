@@ -1,10 +1,11 @@
 <template>
-  <div class="searchable-select" :class="{ 'is-open': isOpen }">
+  <div class="searchable-select" :class="{ 'is-open': isOpen, 'is-disabled': disabled }">
     <!-- 触发框：显示当前值，点击展开下拉 -->
     <div
       class="select-trigger"
       role="combobox"
-      tabindex="0"
+      :tabindex="disabled ? -1 : 0"
+      :aria-disabled="String(disabled)"
       aria-haspopup="listbox"
       :aria-expanded="String(isOpen)"
       @click="toggleOpen"
@@ -35,6 +36,7 @@
           data-lpignore="true"
           data-form-type="other"
           :placeholder="searchPlaceholder"
+          :disabled="disabled"
           @click.stop
           @keydown="handleSearchKeydown"
         />
@@ -83,6 +85,10 @@ const props = defineProps({
   options: {
     type: Array,
     default: () => []
+  },
+  disabled: {
+    type: Boolean,
+    default: false
   },
   placeholder: {
     type: String,
@@ -150,17 +156,19 @@ const keyboardOptions = computed(() => {
 })
 
 const selectValue = (value) => {
+  if (props.disabled || !isOpen.value) return
   emit('update:modelValue', value)
   emit('select', value)
   isOpen.value = false
 }
 
 const toggleOpen = () => {
+  if (props.disabled) return
   isOpen.value = !isOpen.value
   if (isOpen.value) {
     activeIndex.value = -1
     nextTick(() => {
-      searchInput.value?.focus()
+      if (!props.disabled && isOpen.value) searchInput.value?.focus()
     })
   }
 }
@@ -186,6 +194,7 @@ const selectActiveOption = () => {
 }
 
 const handleTriggerKeydown = (event) => {
+  if (props.disabled) return
   if (['Enter', ' ', 'ArrowDown'].includes(event.key)) {
     event.preventDefault()
     if (!isOpen.value) toggleOpen()
@@ -195,6 +204,7 @@ const handleTriggerKeydown = (event) => {
 }
 
 const handleSearchKeydown = (event) => {
+  if (props.disabled) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     moveActiveOption(1)
@@ -232,6 +242,10 @@ watch(isOpen, (val) => {
   }
 })
 
+watch(() => props.disabled, disabled => {
+  if (disabled) close()
+}, { flush: 'sync' })
+
 watch(keyboardOptions, () => {
   activeIndex.value = keyboardOptions.value.length > 0 ? 0 : -1
 })
@@ -251,21 +265,28 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 40px;
+  min-height: var(--control-height);
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background: var(--bg-secondary);
+  background: var(--bg-elevated);
+  font-family: inherit;
+  font-size: var(--text-body-size);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.select-trigger:hover {
+.searchable-select:not(.is-disabled) .select-trigger:hover {
   border-color: var(--border-default);
 }
 
+.searchable-select.is-disabled .select-trigger {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .select-trigger:focus-visible {
-  outline: 2px solid var(--color-primary-300);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -328,17 +349,19 @@ onBeforeUnmount(() => {
 
 .search-input {
   width: 100%;
-  height: 32px;
+  min-height: var(--control-height-sm);
   padding: 0 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
 }
 
 .search-input:focus {
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
   border-color: var(--color-primary-500);
 }
 
@@ -370,11 +393,12 @@ onBeforeUnmount(() => {
 }
 
 .option.is-selected {
-  color: var(--color-primary-600);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .custom-option .option-text {
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
 }
 
 .clear-option .option-text {

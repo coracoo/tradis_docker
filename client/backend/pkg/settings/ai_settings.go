@@ -18,10 +18,17 @@ func DefaultAIComposePrompt() string {
 	return "你是一个 Docker Compose 编排助手。你必须根据用户需求生成可部署、可维护的 docker compose 配置。优先使用官方镜像，避免固定 container_name，尽量使用命名卷或项目目录挂载，并在存在端口、权限、数据持久化风险时给出 warnings。"
 }
 
+func DefaultAIBehaviorSettings() map[string]any {
+	values := map[string]any{"aiAllowCreateCategory": true, "aiNavigationPrompt": DefaultAINavigationPrompt(), "aiComposePrompt": DefaultAIComposePrompt()}
+	addEditionAIBehaviorDefaults(values)
+	return values
+}
+
 func freeAISettingsDefaults(insert func(string, string) error) error {
 	for _, entry := range []struct{ key, value string }{
 		{"ai_enabled", "false"},
 		{"ai_base_url", "https://api.openai.com/v1"},
+		{"ai_protocol", "openai-chat"},
 		{"ai_api_key", ""},
 		{"ai_model", ""},
 		{"ai_utility_model", ""},
@@ -41,6 +48,10 @@ func freeAISettingsDefaults(insert func(string, string) error) error {
 func loadFreeAISettings(s *Settings, getValue func(string) string, parseInt func(string, int) int, parseBool func(string, bool) bool) {
 	s.AiEnabled = parseBool(getValue("ai_enabled"), false)
 	s.AiBaseUrl = strings.TrimSpace(getValue("ai_base_url"))
+	s.AiProtocol = strings.TrimSpace(getValue("ai_protocol"))
+	if s.AiProtocol == "" {
+		s.AiProtocol = "openai-chat"
+	}
 	s.AiModel = strings.TrimSpace(getValue("ai_model"))
 	s.AiUtilityModel = strings.TrimSpace(getValue("ai_utility_model"))
 	s.AiMaxTokens = parseInt(getValue("ai_max_tokens"), DefaultAIMaxTokens)
@@ -60,6 +71,8 @@ func loadFreeAISettings(s *Settings, getValue func(string) string, parseInt func
 	s.AiApiKeyStored = secrets.IsSealed(strings.TrimSpace(getValue("ai_api_key")))
 	s.AiApiKeySet = aiKey != ""
 	s.AiApiKeySource = aiKeySource
+	_, scopeErr := GetAIAPIKeyForBaseURL(s.AiBaseUrl)
+	s.AiApiKeyCompatible = scopeErr == nil
 	s.AiApiKey = ""
 	if temperature, err := strconv.ParseFloat(strings.TrimSpace(getValue("ai_temperature")), 64); err == nil {
 		s.AiTemperature = temperature
@@ -72,6 +85,7 @@ func updateFreeAISettings(s *Settings, update func(string, string) error) error 
 	for _, entry := range []struct{ key, value string }{
 		{"ai_enabled", strconv.FormatBool(s.AiEnabled)},
 		{"ai_base_url", strings.TrimSpace(s.AiBaseUrl)},
+		{"ai_protocol", EffectiveAIProtocol(*s)},
 		{"ai_model", strings.TrimSpace(s.AiModel)},
 		{"ai_utility_model", strings.TrimSpace(s.AiUtilityModel)},
 		{"ai_temperature", strconv.FormatFloat(s.AiTemperature, 'f', -1, 64)},
@@ -88,16 +102,26 @@ func updateFreeAISettings(s *Settings, update func(string, string) error) error 
 }
 
 func GetAIAPIKey() string {
-	key, _ := GetAIAPIKeyWithSource()
+	if database.GetDB() == nil {
+		return ""
+	}
+	baseURL, _ := GetValue("ai_base_url")
+	key, _ := GetAIAPIKeyForBaseURL(baseURL)
 	return key
 }
 
 func GetAIAPIKeyWithSource() (string, string) {
 	if database.GetDB() != nil {
-		if dbKey, _ := GetSensitiveValue("ai_api_key"); strings.TrimSpace(dbKey) != "" {
-			return strings.TrimSpace(dbKey), "database"
+		if raw, err := GetValue("ai_api_key"); err == nil {
+			if dbKey, _ := openAIStoredKey(raw); dbKey != "" {
+				return dbKey, "database"
+			}
 		}
 	}
+	return environmentAIKey()
+}
+
+func environmentAIKey() (string, string) {
 	for _, key := range []string{"AI_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"} {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 			return value, "env:" + key

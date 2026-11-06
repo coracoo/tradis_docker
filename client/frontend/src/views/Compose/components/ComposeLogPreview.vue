@@ -43,7 +43,26 @@ function isRunning(container) {
 
 function containerLabel(container) {
   const dockerName = container?.Names?.[0]?.replace(/^\//, '')
-  return container?._name || container?.Service || container?.service || dockerName || String(container?.Id || '').slice(0, 12) || 'container'
+  return dockerName || container?._name || container?.Name?.replace(/^\//, '') || container?.Service || container?.service || String(container?.Id || '').slice(0, 12) || 'container'
+}
+
+function sourceLabels(containers) {
+  const labels = Object.create(null)
+  for (const container of containers) {
+    const name = containerLabel(container)
+    const service = container?.Labels?.['com.docker.compose.service']
+      || container?.Config?.Labels?.['com.docker.compose.service']
+      || container?._service || container?.Service || container?.service
+    const aliases = new Set([name, service, String(container?.Id || container?.id || '').slice(0, 12)])
+    for (const alias of aliases) {
+      if (!alias) continue
+      labels[alias] = {
+        label: labels[alias] ? `${labels[alias].label}、${name}` : name,
+        isService: alias === service
+      }
+    }
+  }
+  return labels
 }
 
 const logSource = computed(() => {
@@ -68,6 +87,7 @@ const logSource = computed(() => {
     type: 'compose',
     id: name,
 		label: displayName || name || 'compose',
+    sourceLabels: sourceLabels(containers),
     running
   }
 })

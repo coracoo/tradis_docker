@@ -70,6 +70,7 @@
                 v-for="link in quickLinks" 
                 :key="link.id"
                 class="link-item"
+                :style="sidebarShortcutStyle(link.route.path)"
                 @click="navigate(link.route)"
               >
                 <DynamicIcon :name="link.icon" :size="18" />
@@ -105,7 +106,7 @@
                 >
                   <DynamicIcon :name="item.icon || getItemIcon(group.type)" :size="16" />
                   <div class="item-info">
-                    <span class="item-name" v-html="highlightText(item.name)"></span>
+                    <span class="item-name"><template v-for="(part, index) in highlightText(item.name)" :key="index"><mark v-if="part.match">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
                     <span v-if="item.description" class="item-desc">{{ item.description }}</span>
                   </div>
                   <span class="item-type">{{ group.label }}</span>
@@ -153,6 +154,8 @@ import {
   searchGlobalCatalog
 } from '@edition/global-search-catalog'
 import { searchEditionManagedResources, searchLocalManagedResources } from '@edition/global-search-resources'
+import { sidebarShortcutStyle } from '@/edition/sharedSidebarCatalog.js'
+import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 
 const props = defineProps({
   visible: {
@@ -164,6 +167,9 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 
 const router = useRouter()
+const { environmentId } = useEnvironmentContext()
+let datasetGeneration = 0
+let searchGeneration = 0
 const SEARCH_CACHE_TTL = 30 * 1000
 
 const query = ref('')
@@ -232,9 +238,10 @@ function getItemIcon(type) {
 
 // 高亮匹配文本
 function highlightText(text) {
-  if (!query.value) return text
+  text = String(text ?? '')
+  if (!query.value) return [{ text, match: false }]
   const regex = new RegExp(`(${escapeRegex(query.value)})`, 'gi')
-  return text.replace(regex, '<mark>$1</mark>')
+  return text.split(regex).map((text, index) => ({ text, match: index % 2 === 1 }))
 }
 
 function escapeRegex(str) {
@@ -267,6 +274,7 @@ async function ensureSearchDataset(force = false) {
     return preloadPromise
   }
 
+  const generation = ++datasetGeneration
   preloadPromise = Promise.all([
     listContainers({ all: true }).catch(() => []),
     listImages().catch(() => []),
@@ -287,6 +295,7 @@ async function ensureSearchDataset(force = false) {
       scheduledTasks,
       editionData
     ]) => {
+      if (generation !== datasetGeneration) return null
       searchDataset.value = {
         containers: Array.isArray(containers) ? containers : [],
         images: Array.isArray(images) ? images : [],
@@ -303,13 +312,14 @@ async function ensureSearchDataset(force = false) {
       return searchDataset.value
     })
     .finally(() => {
-      preloadPromise = null
+      if (generation === datasetGeneration) preloadPromise = null
     })
 
   return preloadPromise
 }
 
 async function doSearch() {
+  const generation = ++searchGeneration
   const q = query.value.trim().toLowerCase()
   if (!q) {
     results.value = []
@@ -322,6 +332,7 @@ async function doSearch() {
   
   try {
     const dataset = await ensureSearchDataset()
+    if (generation !== searchGeneration || !dataset) return
     const containers = searchContainers(dataset.containers, q)
     const images = searchImages(dataset.images, q)
     const volumes = searchVolumes(dataset.volumes, q)
@@ -346,9 +357,9 @@ async function doSearch() {
     
     selectedIndex.value = 0
   } catch (e) {
-    console.error('搜索失败:', e)
+    if (generation === searchGeneration) results.value = catalogItems
   } finally {
-    loading.value = false
+    if (generation === searchGeneration) loading.value = false
   }
 }
 
@@ -461,12 +472,22 @@ function handleEnter() {
 
 // 关闭
 function close() {
+  searchGeneration++
   query.value = ''
   results.value = []
   emit('close')
 }
 
 // 监听可见性
+watch(environmentId, () => {
+  datasetGeneration++; searchGeneration++
+  preloadPromise = null
+  searchDatasetFetchedAt.value = 0
+  searchDataset.value = {}
+  results.value = []
+  loading.value = false
+  if (props.visible) doSearch()
+}, { flush: 'sync' })
 watch(() => props.visible, async (val) => {
   if (val) {
     await nextTick()
@@ -503,6 +524,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  datasetGeneration++; searchGeneration++
   if (searchTimeout) {
     clearTimeout(searchTimeout)
   }
@@ -529,7 +551,7 @@ onUnmounted(() => {
   max-height: 70vh;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
+  border-radius: var(--panel-radius);
   box-shadow: 0 25px 50px -12px var(--shadow-lg);
   z-index: 300;
   display: flex;
@@ -552,7 +574,7 @@ onUnmounted(() => {
 
 .search-input {
   flex: 1;
-  font-size: 1.125rem;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
   background: transparent;
   border: none;
@@ -578,7 +600,7 @@ onUnmounted(() => {
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
 }
 
 .search-content {
@@ -628,26 +650,23 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 16px 8px;
-  border-radius: 10px;
-  background: var(--bg-secondary);
+  border-radius: var(--control-radius);
+  background: var(--shortcut-bg, var(--bg-secondary));
   border: none;
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
+  color: var(--shortcut-fg, var(--text-secondary));
+  font-size: var(--text-body-size);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
   user-select: none;
 }
 
 .link-item:hover {
-  background: var(--color-primary-50);
-  color: var(--color-primary-600);
-  transform: translateY(-2px);
+  background: color-mix(in srgb, var(--shortcut-bg, var(--bg-secondary)) 85%, var(--bg-hover));
+  color: var(--shortcut-fg, var(--text-primary));
 }
 
-/* P2: 快捷链接 active 态 */
 .link-item:active {
-  transform: scale(0.96);
-  background: var(--color-primary-100);
+  background: var(--sidebar-selected);
   transition-duration: var(--motion-duration-micro);
 }
 
@@ -687,14 +706,23 @@ onUnmounted(() => {
   transition: all 0.15s ease;
 }
 
-.result-item:hover,
+.result-item:hover {
+  background: var(--bg-hover);
+}
+
 .result-item.active {
-  background: var(--bg-secondary);
+  background: var(--sidebar-selected);
+}
+
+.result-item:focus-visible,
+.link-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .result-item :deep(mark) {
-  background: var(--color-primary-200);
-  color: var(--color-primary-800);
+  background: var(--sidebar-selected);
+  color: var(--text-primary);
   padding: 0 2px;
   border-radius: 2px;
 }

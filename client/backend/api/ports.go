@@ -69,7 +69,7 @@ func listPorts(c *gin.Context) {
 	}
 
 	typeFilterRaw := strings.ToLower(strings.TrimSpace(c.Query("type")))
-	typeFilter := strings.Title(typeFilterRaw)
+	typeFilter := portTypeTitle(typeFilterRaw)
 	if typeFilterRaw == "" {
 		typeFilterRaw = "all"
 		typeFilter = "All"
@@ -348,7 +348,7 @@ func allocatePorts(c *gin.Context) {
 	if proto == "" || proto == "all" || proto == "tcp+udp" {
 		proto = "tcp"
 	}
-	t := strings.Title(strings.ToLower(strings.TrimSpace(req.Type)))
+	t := portTypeTitle(strings.ToLower(strings.TrimSpace(req.Type)))
 	if t == "" {
 		t = "Host"
 	}

@@ -1,17 +1,19 @@
 <template>
   <div class="app-description-tooltip">
-    <p
+    <FadingScrollText
+      as="p"
       class="app-description-tooltip__trigger"
       :tabindex="hasDescription ? 0 : undefined"
       :data-tooltip="hasDescription ? text : undefined"
     >
       {{ displayText }}
-    </p>
+    </FadingScrollText>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import FadingScrollText from '@/components/ui/FadingScrollText.vue'
 
 const props = defineProps({
   text: {
@@ -36,17 +38,12 @@ const displayText = computed(() => hasDescription.value ? props.text : props.fal
 }
 
 .app-description-tooltip__trigger {
-  display: -webkit-box;
-  max-height: 4.5em;
+  --fading-text-height: 4.5em;
   margin: 0;
-  overflow: hidden;
   color: var(--resource-muted);
-  font-size: 0.73rem;
+  font-size: var(--text-meta-size);
   line-height: 1.5;
   overflow-wrap: anywhere;
-  text-overflow: ellipsis;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
 .app-description-tooltip__trigger:focus-visible {

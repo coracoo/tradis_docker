@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -134,6 +135,37 @@ type composeUpdatePullResult struct {
 	Services      map[string]composeUpdateService
 }
 
+type composeUpdateConfigError struct {
+	cause  error
+	reason string
+}
+
+func (err *composeUpdateConfigError) Error() string { return err.reason }
+func (err *composeUpdateConfigError) Unwrap() error { return err.cause }
+
+// Preserve every parser/validator diagnostic, including file paths and line
+// numbers. Only stderr is eligible; rendered config stdout can contain secrets.
+func newComposeUpdateConfigError(err error, stderr ...string) error {
+	diagnostic := describeExecError(err)
+	if len(stderr) > 0 && strings.TrimSpace(stderr[0]) != "" {
+		diagnostic = stderr[0]
+	}
+	code := ""
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		code = fmt.Sprintf("（退出码 %d）", exitErr.ExitCode())
+	}
+	return &composeUpdateConfigError{cause: err, reason: "Compose 配置读取失败" + code + "；尚未拉取镜像\n" + composeConfigDiagnostic(diagnostic)}
+}
+
+func composeUpdatePullErrorMessage(err error) string {
+	var configErr *composeUpdateConfigError
+	if errors.As(err, &configErr) {
+		return err.Error()
+	}
+	return "拉取镜像失败: " + err.Error()
+}
+
 // pullComposeUpdateImages keeps each image/platform pull's exit status observable.
 // Compose renders interpolation, overrides and active profiles; rendered values are
 // never logged. A failed pull cannot interrupt another image's update.
@@ -142,12 +174,19 @@ func pullComposeUpdateImages(ctx context.Context, projectDir, projectName string
 	configArgs := composeCommandWithProjectName(projectName, []string{"compose", "config", "--format", "json"})
 	cmd, cleanup, err := newDockerCommand(ctx, projectDir, nil, configArgs)
 	if err != nil {
-		return result, fmt.Errorf("读取 Compose 更新配置失败: %w", err)
+		return result, newComposeUpdateConfigError(err)
 	}
 	defer cleanup()
-	output, err := cmd.Output() // Keep stderr warnings separate from JSON and secrets out of errors.
+	// Output's default stderr capture drops the middle of long diagnostics.
+	// Capture it explicitly, separate from the resolved configuration JSON.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return result, fmt.Errorf("读取 Compose 更新配置失败: %w", err)
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		return result, newComposeUpdateConfigError(err, stderr.String())
 	}
 	var config struct {
 		Services map[string]composeUpdateService `json:"services"`

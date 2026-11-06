@@ -1,0 +1,174 @@
+/* Public / Community-shared resource action colors. These markers affect presentation only. */
+[data-resource-action],
+[data-resource-badge] {
+  --resource-blue-bg: var(--color-info-200);
+  --resource-green-bg: var(--color-success-200);
+  --resource-red-bg: var(--color-danger-200);
+  --resource-yellow-fg: #6b4d00;
+  --resource-yellow-bg: #fff1a8;
+  --resource-yellow-hover: #ffe477;
+  --resource-yellow-active: #ffdb4d;
+  --resource-action-fg: var(--text-secondary);
+  --resource-action-bg: var(--action-secondary-bg);
+  --resource-action-hover: color-mix(in srgb, var(--resource-action-fg) 15%, var(--resource-action-bg));
+  --resource-action-active: color-mix(in srgb, var(--resource-action-fg) 19%, var(--resource-action-bg));
+}
+
+html.dark :is([data-resource-action], [data-resource-badge]) {
+  --resource-blue-bg: var(--status-info-bg);
+  --resource-green-bg: var(--status-success-bg);
+  --resource-red-bg: var(--status-danger-bg);
+  --resource-yellow-fg: #ffe48a;
+  --resource-yellow-bg: #4f3e00;
+  --resource-yellow-hover: #685200;
+  --resource-yellow-active: #7a6100;
+}
+
+[data-resource-action="start"],
+[data-resource-action="unpause"],
+[data-resource-action="git"],
+[data-resource-badge="git"] {
+  --resource-action-fg: var(--status-info-fg);
+  --resource-action-bg: var(--resource-blue-bg);
+}
+
+[data-resource-action="pause"],
+[data-resource-action="reset"],
+[data-resource-action="restart"] {
+  --resource-action-fg: var(--resource-yellow-fg);
+  --resource-action-bg: var(--resource-yellow-bg);
+  --resource-action-hover: var(--resource-yellow-hover);
+  --resource-action-active: var(--resource-yellow-active);
+}
+
+[data-resource-action="stop"],
+[data-resource-action="destroy-project"],
+[data-resource-action="restore-backup"],
+[data-resource-action="remove"] {
+  --resource-action-fg: var(--status-danger-fg);
+  --resource-action-bg: var(--resource-red-bg);
+}
+
+[data-resource-action="update"],
+[data-resource-badge="update"],
+[data-resource-badge="builtin-network"] {
+  --resource-action-fg: var(--status-success-fg);
+  --resource-action-bg: var(--resource-green-bg);
+}
+
+[data-resource-badge="image-tag"] {
+  --resource-action-fg: var(--action-soft-fg);
+  --resource-action-bg: var(--action-soft-bg);
+}
+
+[data-resource-badge="source-host"] {
+  --resource-action-fg: var(--status-info-fg);
+  --resource-action-bg: var(--resource-blue-bg);
+}
+
+[data-resource-badge="source-container"] {
+  --resource-action-fg: var(--status-success-fg);
+  --resource-action-bg: var(--resource-green-bg);
+}
+
+[data-resource-badge="store-status"][data-status="success"] {
+  --resource-action-fg: var(--status-success-fg);
+  --resource-action-bg: var(--resource-green-bg);
+}
+[data-resource-badge="store-status"][data-status="warning"] {
+  --resource-action-fg: var(--status-warning-fg);
+  --resource-action-bg: var(--status-warning-bg);
+}
+[data-resource-badge="store-status"][data-status="error"] {
+  --resource-action-fg: var(--status-danger-fg);
+  --resource-action-bg: var(--resource-red-bg);
+}
+[data-resource-badge="store-status"][data-status="info"] {
+  --resource-action-fg: var(--status-info-fg);
+  --resource-action-bg: var(--resource-blue-bg);
+}
+
+[data-resource-badge="update"][data-resource-badge][data-resource-badge][data-resource-badge],
+[data-resource-action="update"][data-resource-action][data-resource-action][data-resource-action],
+[data-resource-badge="image-tag"][data-resource-badge][data-resource-badge][data-resource-badge] {
+  font-size: 12px;
+}
+
+:is([data-resource-badge="update"], [data-resource-badge="standalone"], [data-resource-badge^="source-"])[data-resource-badge][data-resource-badge][data-resource-badge],
+.update-btn[data-resource-action="update"][data-resource-action][data-resource-action] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+[data-resource-badge="standalone"] {
+  width: fit-content;
+  flex-shrink: 0;
+}
+
+[data-resource-badge="store-status"][data-resource-badge][data-resource-badge][data-resource-badge] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--resource-action-fg) 28%, var(--resource-action-bg));
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+[data-resource-badge="image-tag"][data-resource-badge][data-resource-badge][data-resource-badge] {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-weight: 400;
+}
+
+/* Explicit opt-in takes precedence over legacy scoped button color variants. */
+button[data-resource-action][data-resource-action][data-resource-action] {
+  color: var(--resource-action-fg);
+  background: var(--resource-action-bg);
+  border-color: color-mix(in srgb, var(--resource-action-fg) 28%, var(--resource-action-bg));
+  transition: background-color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out);
+}
+
+button[data-resource-action][data-resource-action][data-resource-action]:hover:not(:disabled):not([aria-disabled="true"]) {
+  color: var(--resource-action-fg);
+  background: var(--resource-action-hover);
+  border-color: color-mix(in srgb, var(--resource-action-fg) 46%, var(--resource-action-bg));
+}
+
+button[data-resource-action][data-resource-action][data-resource-action]:active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--resource-action-active);
+}
+
+button[data-resource-action][data-resource-action][data-resource-action]:focus-visible {
+  outline: 2px solid var(--resource-action-fg);
+  outline-offset: 2px;
+}
+
+button[data-resource-action][data-resource-action][data-resource-action]:is(:disabled, [aria-disabled="true"]) {
+  color: var(--resource-action-fg);
+  background: var(--resource-action-bg);
+  border-color: color-mix(in srgb, var(--resource-action-fg) 28%, var(--resource-action-bg));
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+[data-resource-badge][data-resource-badge][data-resource-badge][data-resource-badge] {
+  color: var(--resource-action-fg);
+  background: var(--resource-action-bg);
+  border-color: color-mix(in srgb, var(--resource-action-fg) 28%, var(--resource-action-bg));
+}

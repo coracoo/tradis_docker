@@ -228,10 +228,11 @@ watch(() => props.current, (val) => {
   height: 32px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
   cursor: pointer;
 }
 
@@ -255,17 +256,19 @@ watch(() => props.current, (val) => {
   height: 32px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: var(--bg-elevated);
   color: var(--text-secondary);
-  font-size: 0.875rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .page-btn:hover:not(:disabled) {
-  border-color: var(--color-primary-500);
-  color: var(--color-primary-500);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .page-btn:disabled {
@@ -274,14 +277,20 @@ watch(() => props.current, (val) => {
 }
 
 .page-btn-active {
-  background: var(--color-primary-500);
-  border-color: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--bg-tertiary);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .page-btn-active:hover {
-  background: var(--color-primary-600);
-  color: var(--text-inverse);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.page-btn:focus-visible, .size-select:focus-visible, .jumper-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .page-btn svg {
@@ -311,10 +320,11 @@ watch(() => props.current, (val) => {
   height: 32px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-family: inherit;
+  font-size: 0.8125rem;
   text-align: center;
 }
 

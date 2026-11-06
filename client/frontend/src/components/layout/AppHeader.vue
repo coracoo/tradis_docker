@@ -34,24 +34,21 @@
     </div>
 
     <!-- 中间：搜索触发区域 -->
-    <div 
+    <button
+      type="button"
       class="header-center" 
       @click="focusSearch"
-      @keydown.enter="focusSearch"
-      @keydown.space.prevent="focusSearch"
-      tabindex="0"
-      role="button"
       aria-label="打开全局搜索 (Ctrl+K 或 Cmd+K)"
     >
-      <div class="search-trigger">
+      <span class="search-trigger">
         <DynamicIcon name="search" :size="18" class="search-icon" />
         <span class="search-placeholder">全局搜索...</span>
-        <div class="search-shortcut-inline">
+        <span class="search-shortcut-inline">
           <span class="key">⌘</span>
           <span class="key">K</span>
-        </div>
-      </div>
-    </div>
+        </span>
+      </span>
+    </button>
 
     <!-- 右侧：工具按钮 -->
     <div class="header-right">
@@ -67,6 +64,11 @@
         <DynamicIcon name="message-circle" :size="16" class="qq-group-icon" />
         <span class="qq-group-text">加入项目 QQ 群</span>
       </a>
+
+      <button v-for="item in headerShortcuts" :key="item.path" type="button" class="header-btn"
+        :title="item.label" :aria-label="item.ariaLabel" @click="router.push(item.path)">
+        <DynamicIcon :name="item.icon" :size="18" />
+      </button>
 
       <!-- 主题切换 -->
       <button 
@@ -124,9 +126,11 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useThemeStore } from '@/stores/theme.js'
+import { sidebarCatalog } from '@edition/sidebar-catalog'
+import { sidebarPageLabel } from '@/edition/sharedSidebarCatalog.js'
 import DynamicIcon from '../ui/DynamicIcon.vue'
 
 const props = defineProps({
@@ -142,13 +146,16 @@ const emit = defineEmits(['toggle-sidebar', 'show-quick-actions', 'focus-search'
 const route = useRoute()
 const router = useRouter()
 const themeStore = useThemeStore()
+const headerShortcuts = sidebarCatalog.flatMap(section => section.items).filter(item => item.headerShortcut)
 
 const isDark = computed(() => themeStore.isDark)
 const notificationBadgeText = computed(() => props.notificationCount > 99 ? '99+' : String(props.notificationCount))
 
 const currentRoute = computed(() => {
   const path = route.path
-  const label = [...route.matched].reverse().find(record => record.meta?.title)?.meta.title || ''
+  const label = sidebarPageLabel(path, sidebarCatalog)
+    || [...(route.matched || [])].reverse().find(record => record.meta?.title)?.meta.title
+    || route.meta?.title || ''
   return { path, label }
 })
 
@@ -184,11 +191,11 @@ function focusSearch() {
 
 <style scoped>
 .header {
-  height: 64px;
-  background: var(--sidebar-bg);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border-subtle);
+  height: var(--shell-header-height);
+  background: var(--chrome-bg);
+  color: var(--chrome-fg);
+  border-bottom: 1px solid var(--chrome-soft);
+  box-shadow: var(--surface-shadow);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -196,6 +203,7 @@ function focusSearch() {
   position: sticky;
   top: 0;
   z-index: 50;
+  container: app-header / inline-size;
 }
 
 /* 左侧 */
@@ -207,21 +215,23 @@ function focusSearch() {
 }
 
 .menu-btn {
-  width: 36px;
-  height: 36px;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 8px;
   color: var(--text-secondary);
-  background: transparent;
+  background: var(--action-secondary-bg);
+  box-shadow: var(--surface-shadow);
   border: none;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .menu-btn:hover {
-  background-color: var(--bg-secondary);
+  background-color: var(--action-secondary-hover);
   color: var(--text-primary);
 }
 
@@ -236,31 +246,38 @@ function focusSearch() {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 0;
+  color: var(--chrome-fg);
 }
 
 .breadcrumb-item {
   font-size: 0.875rem;
-  color: var(--text-secondary);
+  color: var(--chrome-fg);
   cursor: pointer;
   transition: color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.breadcrumb-item:hover,
-  .breadcrumb-item:focus-visible {
-  color: var(--text-primary);
-  outline: none;
-  box-shadow: 0 0 0 2px var(--color-primary-500);
+.breadcrumb-item:not(.current):hover {
+  color: var(--chrome-fg);
+  text-decoration: underline;
   border-radius: 4px;
 }
 
+.breadcrumb-item:focus-visible,
+.header-center:focus-visible {
+  outline: 2px solid var(--chrome-fg);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
 .breadcrumb-item.current {
-  color: var(--text-primary);
+  color: var(--chrome-fg);
   font-weight: 500;
   cursor: default;
 }
 
 .breadcrumb-separator {
-  color: var(--text-tertiary);
+  color: var(--chrome-fg);
   display: flex;
   align-items: center;
 }
@@ -269,8 +286,15 @@ function focusSearch() {
 .header-center {
   flex: 1;
   max-width: 480px;
-  margin: 0 24px;
+  margin: 0 16px;
   cursor: pointer;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 
 .search-trigger {
@@ -279,18 +303,16 @@ function focusSearch() {
   gap: 10px;
   padding: 0 14px;
   height: 40px;
-  background: var(--bg-secondary);
-  border: 1px solid transparent;
-  border-radius: 10px;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: var(--surface-shadow);
+  transition: background-color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.search-trigger:hover,
-  .search-trigger:focus-visible {
-  background: var(--bg-tertiary);
-  border-color: var(--border-subtle);
-  outline: none;
-  box-shadow: 0 0 0 2px var(--color-primary-500);
+.header-center:hover .search-trigger {
+  background: var(--action-secondary-hover);
+  border-color: var(--border-default);
 }
 
 .search-icon {
@@ -313,7 +335,7 @@ function focusSearch() {
 
 .search-shortcut-inline .key {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   padding: 2px 5px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
@@ -321,7 +343,7 @@ function focusSearch() {
   color: var(--text-tertiary);
 }
 
-@media (min-width: 769px) and (max-width: 900px) {
+@container app-header (max-width: 720px) {
   .header-center {
     flex: 0 0 40px;
     max-width: 40px;
@@ -339,6 +361,8 @@ function focusSearch() {
   .search-shortcut-inline {
     display: none;
   }
+  .qq-group-text { display: none; }
+  .header-right .header-btn.qq-group { width: 40px; padding: 0; }
 }
 
 @media (max-width: 768px) {
@@ -357,32 +381,40 @@ function focusSearch() {
 
 .header-btn {
   position: relative;
+  flex-shrink: 0;
   width: 40px;
   height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
-  color: var(--text-secondary);
-  background: transparent;
-  border: none;
+  border-radius: var(--control-radius);
+  color: var(--text-primary);
+  background: var(--action-secondary-bg);
+  box-shadow: var(--control-shadow);
+  border: 1px solid var(--action-secondary-border);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .header-btn:hover {
-  background-color: var(--bg-secondary);
+  background-color: var(--action-secondary-hover);
   color: var(--text-primary);
+  box-shadow: var(--control-hover-shadow);
 }
 
+.header-btn:active { box-shadow: var(--control-pressed-shadow); }
+
 .quick-action {
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--chrome-accent-bg);
+  color: var(--chrome-accent-fg);
+  border: 1px solid color-mix(in srgb, var(--chrome-accent-fg) 25%, transparent);
+  box-shadow: var(--button-shadow);
 }
 
 .quick-action:hover {
-  background: var(--color-primary-600);
-  color: var(--text-inverse);
+  background: var(--chrome-accent-bg);
+  color: var(--chrome-accent-fg);
+  border-color: var(--chrome-accent-fg);
 }
 
 .quick-action-icon {
@@ -392,7 +424,7 @@ function focusSearch() {
 }
 
 .quick-action.is-open .quick-action-icon {
-  transform: rotate(45deg) scale(var(--motion-scale-enter));
+  transform: rotate(45deg);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -403,21 +435,21 @@ function focusSearch() {
 
 .header-btn.qq-group {
   width: auto;
-  height: 36px;
+  height: 40px;
   padding: 0 12px;
   gap: 6px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   text-decoration: none;
-  color: var(--text-inverse);
-  background: var(--color-primary-500);
-  border: 1px solid var(--color-primary-600);
+  color: var(--text-primary);
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .header-btn.qq-group:hover {
-  background: var(--color-primary-600);
-  color: var(--text-inverse);
-  border-color: var(--color-primary-700);
+  background: var(--action-secondary-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
 }
 
 .notification-badge {
@@ -430,16 +462,21 @@ function focusSearch() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-danger-500);
-  color: var(--text-inverse);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
   border: 2px solid var(--bg-elevated);
   border-radius: 999px;
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-danger-500) 28%, transparent);
   transform: translate(30%, -30%);
+}
+
+.header-btn:focus-visible,
+.menu-btn:focus-visible {
+  outline: 2px solid var(--chrome-fg);
+  outline-offset: 2px;
 }
 
 .notification-badge-enter-active {
@@ -493,6 +530,8 @@ function focusSearch() {
   .breadcrumb {
     min-width: 0;
     gap: 5px;
+    padding: 8px 6px;
+    margin: -8px -6px;
   }
 
   .breadcrumb-item.current {
@@ -507,13 +546,13 @@ function focusSearch() {
   }
 
   .header-btn {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
   }
 
-  .header-btn.qq-group {
-    width: 36px;
-    height: 32px;
+  .header-right .header-btn.qq-group {
+    width: 44px;
+    height: 44px;
     padding: 0;
   }
 
@@ -522,9 +561,10 @@ function focusSearch() {
   }
 
   .header-btn.quick-action {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
+  .menu-btn { width: 44px; height: 44px; }
 }
 
 /* 搜索快捷键 */

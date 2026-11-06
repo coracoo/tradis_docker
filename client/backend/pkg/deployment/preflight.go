@@ -2,6 +2,7 @@ package deployment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,10 @@ import (
 )
 
 const defaultRequiredDiskBytes = uint64(512 << 20)
+
+// An optional registry probe may be intentionally omitted by a backend policy.
+// This is neither evidence of reachability nor a failed DNS/registry request.
+var ErrImageReachabilityNotProbed = errors.New("image registry reachability was not probed")
 
 type DockerRuntimeInfo struct {
 	APIVersion   string `json:"apiVersion"`
@@ -166,7 +171,7 @@ func Preflight(ctx context.Context, intent Intent, profile NASProfile, dependenc
 	checkComposeVolumes(services, profile, add)
 	checkRequiredBindSources(sourceDir, services, profile, deps, add)
 	checkComposeDevices(services, profile, deps, add)
-	checkComposeImages(ctx, services, profile, deps, add)
+	checkComposeImages(ctx, services, profile, deps, add, preflightComposeProfiles(intent, sourceDir, &deps)...)
 	checkComposeNetworkPolicy(services, profile, add)
 
 	return result
@@ -815,6 +820,7 @@ func checkComposeImages(
 	profile NASProfile,
 	deps PreflightDependencies,
 	add func(string, PreflightSeverity, bool, []string, map[string]any),
+	activeProfiles ...string,
 ) {
 	for _, serviceName := range sortedMapKeys(services) {
 		service, _ := stringMap(services[serviceName])
@@ -822,7 +828,11 @@ func checkComposeImages(
 			continue
 		}
 		platform := normalizeArchitecture(strings.TrimPrefix(strings.TrimSpace(fmt.Sprint(service["platform"])), "linux/"))
-		if platform != "" && platform != "<nil>" && profile.Architecture != "" && platform != profile.Architecture {
+		var serviceProfiles []string
+		for _, item := range asAnySlice(service["profiles"]) {
+			serviceProfiles = append(serviceProfiles, fmt.Sprint(item))
+		}
+		if ComposeServiceEnabled(serviceProfiles, activeProfiles) && platform != "" && platform != "<nil>" && profile.Architecture != "" && platform != profile.Architecture {
 			add("architecture_mismatch", PreflightBlocking, false, []string{"select_compatible_image"}, map[string]any{
 				"service":       serviceName,
 				"profile":       profile.Architecture,
@@ -834,6 +844,10 @@ func checkComposeImages(
 			continue
 		}
 		reachable, err := deps.ImageReachable(ctx, image)
+		if errors.Is(err, ErrImageReachabilityNotProbed) {
+			add("image_not_probed", PreflightInfo, false, nil, map[string]any{"service": serviceName, "image": image})
+			continue
+		}
 		if err != nil || !reachable {
 			add("image_unreachable", PreflightWarning, true, []string{"retry_registry", "check_dns", "configure_registry"}, map[string]any{
 				"service": serviceName,

@@ -19,9 +19,11 @@ import (
 // dockerDeploymentObserver is the local Compose verifier shared by manual
 // Compose and full-product deployment workflows. It contains no Agent or
 // source-provider behavior.
-type dockerDeploymentObserver struct{}
+type dockerDeploymentObserver struct {
+	withClient func(context.Context, func(*tradisdocker.Client) error) error
+}
 
-func (dockerDeploymentObserver) ObserveDeployment(ctx context.Context, environmentID string, projectName string) ([]deployment.ContainerObservation, error) {
+func (observer dockerDeploymentObserver) ObserveDeployment(ctx context.Context, environmentID string, projectName string) ([]deployment.ContainerObservation, error) {
 	environmentID = strings.TrimSpace(environmentID)
 	if environmentID == "" {
 		environmentID = database.LocalEnvironmentID
@@ -34,8 +36,12 @@ func (dockerDeploymentObserver) ObserveDeployment(ctx context.Context, environme
 		return nil, errors.New("部署项目名称不能为空")
 	}
 
+	withClient := observer.withClient
+	if withClient == nil {
+		withClient = tradisdocker.WithClient
+	}
 	observations := make([]deployment.ContainerObservation, 0)
-	err := tradisdocker.WithClient(ctx, func(client *tradisdocker.Client) error {
+	err := withClient(ctx, func(client *tradisdocker.Client) error {
 		containers, err := client.ContainerList(ctx, types.ContainerListOptions{
 			All: true,
 			Filters: filters.NewArgs(

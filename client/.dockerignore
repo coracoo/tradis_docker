@@ -42,6 +42,7 @@ backend/wget-log
 **/.env.*.local
 
 # Docs / Dev
+**/.superpowers
 *.md
 !README.md
 logs/

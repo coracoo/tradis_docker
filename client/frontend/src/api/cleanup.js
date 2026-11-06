@@ -4,6 +4,13 @@ export const getCleanupEvaluation = ({ refresh = false } = {}) => (
   get('/cleanup/evaluation', refresh ? { refresh: 'true' } : {})
 )
 
+export const getCleanupReadState = ({ refresh = false, revision = '', signal } = {}) => (
+  get('/cleanup/state', {
+    ...(refresh ? { refresh: 'true' } : {}),
+    ...(revision ? { revision } : {})
+  }, { signal })
+)
+
 export const listCleanupTasks = (params = {}) => get('/cleanup/tasks', params)
 
 export const getCleanupTask = id => get(`/cleanup/tasks/${encodeURIComponent(id)}`)
@@ -15,6 +22,7 @@ export const getCleanupTaskEventsUrl = id => (
 )
 
 export default {
+  getReadState: getCleanupReadState,
   getEvaluation: getCleanupEvaluation,
   listTasks: listCleanupTasks,
   getTask: getCleanupTask,

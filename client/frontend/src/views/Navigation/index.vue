@@ -18,19 +18,29 @@
             <span>显示隐藏</span>
           </label>
         </div>
+        <div v-if="selectedCount" class="selection-actions" data-test="navigation-selection-toolbar" role="group" aria-label="已选导航操作">
+          <span aria-live="polite">已选 {{ selectedCount }} 项</span>
+          <button type="button" class="btn btn-default" data-test="navigation-select-all" :disabled="saving || loading" @click="toggleSelectAll">
+            {{ isAllSelected ? '取消全选' : '全选当前' }}
+          </button>
+          <button type="button" class="btn btn-default selection-delete" data-test="navigation-delete-selected" :disabled="saving || loading" @click="deleteSelectedApps">
+            删除导航
+          </button>
+          <button type="button" class="btn btn-default" data-test="navigation-clear-selection" :disabled="saving" @click="clearSelection">取消选择</button>
+        </div>
         </div>
         <div class="toolbar-right">
         <button
           v-ripple
           class="icon-btn resource-refresh-btn"
           :class="{ 'is-spinning': loading }"
-          :disabled="loading"
+          :disabled="loading || saving"
           title="刷新应用导航"
           @click="refreshData"
         >
           <DynamicIcon class="resource-refresh-icon" name="refresh" :size="18" />
         </button>
-        <button v-if="navigationAIEnabled" class="icon-btn" title="重新识别" @click="confirmRegenerate" type="button">
+        <button v-if="navigationAIEnabled" class="icon-btn ai-entry" title="重新识别" @click="confirmRegenerate" type="button">
           <DynamicIcon name="sparkles" :size="18" />
         </button>
         <button class="icon-btn" title="分类管理" @click="categoryDialogVisible = true">
@@ -47,7 +57,14 @@
     <div class="navigation-page" role="main" aria-label="应用导航">
 
     <!-- 应用列表 -->
-    <div class="navigation-content">
+    <div
+      ref="navigationContent"
+      class="navigation-content"
+      :class="{ 'is-box-selecting': isBoxSelecting, 'has-selection': selectedCount > 0 }"
+      @pointerdown="onPointerDown"
+      @click.capture="onClickCapture"
+      @dragstart.prevent
+    >
       <div v-if="loading" class="loading-state">
         <div v-for="n in 3" :key="n" class="category-skeleton">
           <div class="skeleton-header"></div>
@@ -75,7 +92,7 @@
               <span class="category-name">{{ category.name }}</span>
               <span class="category-count">{{ category.apps.length }}</span>
             </div>
-            <div class="category-actions">
+            <div v-if="category.name !== '未分类'" class="category-actions">
               <button 
                 class="category-more-btn" 
                 @click.stop="toggleCategoryMenu(category.name)"
@@ -100,35 +117,43 @@
                 v-for="app in category.apps"
                 :key="app.id"
                 class="app-card"
+                :data-navigation-id="app.id"
                 :class="{ 
+                  'is-selected': isSelected(app),
                   'is-hidden': app.isDeleted,
                   'is-auto': app.source === 'auto',
                   'is-ai': app.source === 'ai'
                 }"
+                @click.self="handleAppClick(app, $event)"
               >
+                <label class="app-selection" @pointerdown.stop @click.stop>
+                  <input
+                    type="checkbox"
+                    :data-navigation-select="app.id"
+                    :aria-label="`选择导航 ${app.name}`"
+                    :checked="isSelected(app)"
+                    :disabled="saving"
+                    @click="handleCheckboxClick($event, app)"
+                    @change="handleCheckboxChange($event, app)"
+                  />
+                </label>
                 <!-- 应用图标 -->
-                <div class="app-icon" @click="openApp(app)">
-                  <img
-                    v-if="isUrlIcon(getAppIcon(app)) && !isBrokenIcon(getAppIcon(app))"
-                    :src="getAppIcon(app)"
-                    alt="icon" 
-                    @error="markIconBroken(getAppIcon(app))"
+                <div class="app-icon" @click="handleAppClick(app, $event)">
+                  <DynamicAppIcon
+                    :name="app.name"
+                    :identity="app.containerId || ''"
+                    :src="isUrlIcon(getAppIcon(app)) ? getAppIcon(app) : ''"
+                    :fallback-icon="getAppFallbackIcon(app)"
+                    size="md"
+                    rounded="0"
+                    class="navigation-app-icon"
                   />
-                  <DynamicIcon
-                    v-else-if="isUrlIcon(getAppIcon(app))"
-                    :name="getAppFallbackIcon(app)"
-                    :size="32"
-                    class="icon-fallback"
-                  />
-                  <DynamicIcon v-else-if="getAppIcon(app)" :name="getAppIcon(app)" :size="32" />
-                  <DynamicIcon v-else name="box" :size="32" />
                 </div>
                 <!-- 应用信息 -->
-                <div class="app-info" @click="openApp(app)">
-                  <div class="app-name">{{ app.name }}</div>
+                <div class="app-info" @click="handleAppClick(app, $event)">
+                  <div class="app-name">{{ app.displayName || app.name }}</div>
+                  <div v-if="app.containerName" class="app-container-name">{{ app.containerName }}</div>
                   <div class="app-tags">
-                    <span v-if="app.source === 'auto'" class="tag auto">Auto</span>
-                    <span v-if="navigationAIEnabled && app.source === 'ai'" class="tag ai">AI</span>
                     <span v-if="app.isDeleted" class="tag hidden-status" :title="getHiddenReasonTitle(app)">{{ getHiddenLabel(app) }}</span>
                   </div>
                 </div>
@@ -160,7 +185,7 @@
                   </button>
                   <button
                     v-if="navigationAIEnabled && !app.isDeleted && app.source !== 'manual'"
-                    class="action-btn"
+                    class="action-btn ai-entry"
                     :class="{ 'is-loading': aiEnrichingIds.has(app.id) }"
                     :disabled="aiEnrichingIds.has(app.id)"
                     :title="aiEnrichingIds.has(app.id) ? 'AI识别中...' : 'AI识别'"
@@ -171,7 +196,7 @@
                   <button v-if="!app.isDeleted" class="action-btn" title="隐藏" @click.stop="deleteApp(app)">
                     <DynamicIcon name="delete" :size="14" />
                   </button>
-                  <button v-if="app.isDeleted" class="action-btn restore" title="恢复" @click.stop="restoreApp(app)">
+                  <button v-if="app.isDeleted && app.hiddenReason !== 'navigation_merged'" class="action-btn restore" title="恢复" @click.stop="restoreApp(app)">
                     <DynamicIcon name="backup" :size="14" />
                   </button>
                   <button v-if="app.isDeleted" class="action-btn danger" title="彻底删除" @click.stop="purgeApp(app)">
@@ -184,6 +209,10 @@
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div v-if="isBoxSelecting" class="navigation-selection-box" :style="selectionStyle" aria-hidden="true"></div>
+    </Teleport>
 
     <!-- 添加/编辑应用对话框 -->
     <Modal v-model:visible="appDialogVisible" :title="isEdit ? '编辑应用' : '添加应用'" width="480px">
@@ -243,34 +272,24 @@
     </Modal>
 
     <!-- 分类管理对话框 -->
-    <Modal v-model:visible="categoryDialogVisible" title="分类管理" width="400px">
+    <Modal v-model:visible="categoryDialogVisible" title="分类管理" width="880px">
       <div class="category-list-manage">
-        <!-- 新增分类 -->
-        <div class="add-category-row">
-          <input 
-            v-model="newCategoryName" 
-            type="text" 
-            class="form-input" 
-            placeholder="输入新分类名称"
-            @keyup.enter="addCategory"
-          />
-          <button class="btn btn-primary btn-sm" @click="addCategory" :disabled="!newCategoryName.trim()">
-            <DynamicIcon name="plus" :size="14" />
-            新增
-          </button>
-        </div>
-        <!-- 分类列表 -->
         <div v-for="cat in categories" :key="cat" class="category-item">
-          <span class="category-item-name">{{ cat }}</span>
+          <input v-if="editingCategory === cat" v-model="renameForm.newName" class="category-inline-input" aria-label="分类新名称" :disabled="saving" @keydown.enter.prevent="submitRenameCategory" @keydown.esc="renameForm.newName = renameForm.oldName; editingCategory = ''" @blur="submitRenameCategory" />
+          <span v-else class="category-item-name">{{ cat }}</span>
           <div class="category-item-actions">
-            <button class="action-btn-sm" @click="renameCategory(cat)">
+            <button class="action-btn-sm" :disabled="saving" :aria-label="`重命名${cat}`" @click="editCategoryInline(cat)">
               <DynamicIcon name="edit" :size="14" />
             </button>
-            <button class="action-btn-sm danger" @click="deleteCategory(cat)">
+            <button class="action-btn-sm danger" :disabled="saving" :aria-label="`删除${cat}`" @click="deleteCategory(cat)">
               <DynamicIcon name="delete" :size="14" />
             </button>
           </div>
         </div>
+        <form class="category-append-card" @submit.prevent="addCategory">
+          <DynamicIcon name="plus" :size="16" />
+          <input v-model="newCategoryName" class="category-inline-input" placeholder="追加分类，回车保存" maxlength="60" :disabled="saving" aria-label="追加分类" />
+        </form>
       </div>
       <template #footer>
         <button class="btn btn-default" @click="categoryDialogVisible = false">关闭</button>
@@ -298,10 +317,10 @@
     </Modal>
 
     <!-- 确认对话框 -->
-    <Modal v-model:visible="confirmDialog.visible" :title="confirmDialog.title" width="420px">
+    <Modal v-model:visible="confirmDialog.visible" :title="confirmDialog.title" :show-close="!saving" :close-on-esc="!saving" width="420px">
       <p class="confirm-message">{{ confirmDialog.message }}</p>
       <template #footer>
-        <button class="btn btn-default" @click="closeConfirmDialog">取消</button>
+        <button class="btn btn-default" :disabled="saving" @click="closeConfirmDialog">取消</button>
         <button
           class="btn"
           :class="confirmDialog.type === 'danger' ? 'btn-danger' : 'btn-primary'"
@@ -317,17 +336,20 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, reactive } from 'vue'
+import { ref, computed, onMounted, onUnmounted, reactive, nextTick } from 'vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Modal from '@/components/feedback/Modal.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import DynamicAppIcon from '@/components/ui/DynamicAppIcon.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import { usePageAction } from '@/composables/usePageAction.js'
 import { listNavigation, addNavigation, updateNavigation, deleteNavigation, purgeNavigation, restoreNavigation, uploadIcon } from '@/api/navigation.js'
+import { listNavigationCategories, createNavigationCategory, renameNavigationCategory, removeNavigationCategory } from '@/api/navigation.js'
 import { enrichNavigation, enrichNavigationById, navigationAIEnabled } from '@edition/navigation-ai'
 import { useToast } from '@/composables/useToast.js'
 import { usePersistentBooleanPreference } from '@/composables/usePersistentBooleanPreference.js'
+import { useNavigationSelection } from './useNavigationSelection.js'
 
 const toast = useToast()
 
@@ -339,6 +361,7 @@ const { value: showDeleted, persist: persistShowDeleted } = usePersistentBoolean
   false
 )
 const apps = ref([])
+const navigationContent = ref(null)
 const collapsedCategories = ref(new Set())
 const activeCategoryMenu = ref(null)
 const brokenIconUrls = ref(new Set())
@@ -351,6 +374,8 @@ const categoryDialogVisible = ref(false)
 const renameDialogVisible = ref(false)
 const isEdit = ref(false)
 const newCategoryName = ref('')
+const savedCategories = ref([])
+const editingCategory = ref('')
 const saving = ref(false)
 const iconUploading = ref(false)
 const iconFileInput = ref(null)
@@ -384,7 +409,7 @@ const groupedApps = computed(() => {
   if (searchQuery.value) {
     const query = searchQuery.value.toLowerCase()
     filtered = filtered.filter(app => 
-      app.name.toLowerCase().includes(query) ||
+      [app.name, app.displayName, app.containerName].some(name => name?.toLowerCase().includes(query)) ||
       app.category.toLowerCase().includes(query)
     )
   }
@@ -395,7 +420,7 @@ const groupedApps = computed(() => {
   }
   
   // 按分类分组
-  const groups = {}
+  const groups = Object.create(null)
   filtered.forEach(app => {
     const category = app.category || '未分类'
     if (!groups[category]) {
@@ -413,9 +438,42 @@ const groupedApps = computed(() => {
     }))
 })
 
+const selectableApps = computed(() => groupedApps.value
+  .filter(category => !collapsedCategories.value.has(category.name))
+  .flatMap(category => category.apps))
+const selectionDisabled = computed(() => loading.value || saving.value || confirmDialog.visible
+  || appDialogVisible.value || categoryDialogVisible.value || renameDialogVisible.value)
+const {
+  selected, selectedItems, selectedCount, isAllSelected, isSelected,
+  toggleSelect, rangeSelect, toggleSelectAll, clearSelection,
+  isBoxSelecting, selectionStyle, onPointerDown, onClickCapture
+} = useNavigationSelection(selectableApps, navigationContent, { disabled: selectionDisabled })
+
+let checkboxRangeId = null
+function handleCheckboxClick(event, app) {
+  checkboxRangeId = event.shiftKey ? app.id : null
+}
+
+function handleCheckboxChange(event, app) {
+  if (checkboxRangeId === app.id) rangeSelect(app)
+  else toggleSelect(app, true)
+  checkboxRangeId = null
+  event.target.checked = isSelected(app)
+}
+
+function handleAppClick(app, event) {
+  if (saving.value) return
+  if (selectedCount.value || event.ctrlKey || event.metaKey || event.shiftKey) {
+    if (event.shiftKey) rangeSelect(app)
+    else toggleSelect(app, true)
+    return
+  }
+  openApp(app)
+}
+
 // 所有分类
 const categories = computed(() => {
-  const cats = new Set()
+  const cats = new Set(savedCategories.value)
   apps.value.forEach(app => {
     if (app.category) {
       cats.add(app.category)
@@ -447,19 +505,23 @@ function getAppIcon(app) {
   }
   // 后端会在服务在线时发现并缓存 favicon。没有缓存图标时使用稳定的本地图标，
   // 不直接依赖业务容器的 /favicon.ico，避免容器停止后导航图标消失。
-  return 'container'
+  return 'docker'
 }
 
 function getAppFallbackIcon(app) {
   const configuredIcon = (app?.icon || '').trim()
-  if (configuredIcon && !isUrlIcon(configuredIcon)) {
+  if (configuredIcon && !['box', 'container', 'mdi-docker', 'mdi:docker'].includes(configuredIcon) && !isUrlIcon(configuredIcon)) {
     return configuredIcon
   }
-  return 'container'
+  return 'docker'
 }
 
 function getHiddenLabel(app) {
   switch (app?.hiddenReason) {
+    case 'manual_port':
+      return '已有手工入口'
+    case 'navigation_merged':
+      return '已合并'
     case 'manual':
       return '已隐藏'
     case 'container_removed':
@@ -479,6 +541,10 @@ function getHiddenLabel(app) {
 
 function getHiddenReasonTitle(app) {
   switch (app?.hiddenReason) {
+    case 'manual_port':
+      return '该端口已有手工维护的导航入口'
+    case 'navigation_merged':
+      return '历史记录已合并，请使用对应的应用入口'
     case 'manual':
       return '手动隐藏'
     case 'container_removed':
@@ -519,12 +585,15 @@ function handleSearch() {
 async function refreshData({ quiet = false } = {}) {
   if (!quiet) loading.value = true
   try {
-    const res = await listNavigation({ include_deleted: true })
+    const [res, categoryNames] = await Promise.all([listNavigation({ include_deleted: true }), listNavigationCategories()])
+    savedCategories.value = categoryNames || []
     // 后端返回数组，需要映射字段名
-    apps.value = (res || []).map(item => ({
+    apps.value = (res || []).filter(item => !(/^_temp_category_\d+$/.test(item.title || '') && !item.url && !item.lan_url && !item.wan_url && !item.is_auto)).map(item => ({
       id: item.id,
       name: item.title,
-      category: item.category,
+      displayName: item.display_title || item.title,
+      containerName: item.container_name || '',
+      category: (item.category || '').trim(),
       icon: item.icon_url || item.icon,
       lanUrl: item.lan_url,
       wanUrl: item.wan_url,
@@ -678,6 +747,46 @@ async function performPurgeApp(app) {
   }
 }
 
+function deleteSelectedApps() {
+  if (saving.value || !selectedItems.value.length) return
+  const targets = selectedItems.value.map(app => ({ ...app }))
+  const rediscoveryNote = targets.some(app => app.isAuto && !app.isDeleted)
+    ? '运行中的应用仍可能被自动发现重新添加。' : ''
+  openConfirmDialog({
+    title: '删除导航',
+    message: `确定彻底删除选中的 ${targets.length} 个导航？仅删除导航记录，不影响容器，删除后不可恢复。${rediscoveryNote}`,
+    confirmText: '删除导航',
+    type: 'danger',
+    action: 'purge-selected',
+    target: targets
+  })
+}
+
+async function performPurgeSelected(targets) {
+  const removed = new Set()
+  const failed = new Set()
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, async () => {
+    while (next < targets.length) {
+      const app = targets[next++]
+      try {
+        await purgeNavigation(app.id)
+        removed.add(app.id)
+      } catch {
+        failed.add(app.id)
+      }
+    }
+  }))
+  // Retain only failed targets so a retry cannot delete successful items twice.
+  clearSelection()
+  selected.value = new Set(failed)
+  apps.value = apps.value.filter(app => !removed.has(app.id))
+  if (removed.size) await refreshData({ quiet: true })
+  if (!failed.size) toast.success(`已删除 ${removed.size} 个导航`)
+  else if (removed.size) toast.warning(`已删除 ${removed.size} 个导航，${failed.size} 个失败，可重试`)
+  else toast.error(`${failed.size} 个导航删除失败，请重试`)
+}
+
 async function restoreApp(app) {
   try {
     await restoreNavigation(app.id)
@@ -788,7 +897,7 @@ function openUrl(url) {
 
 async function addCategory() {
   const name = newCategoryName.value.trim()
-  if (!name) return
+  if (!name || saving.value) return
   
   // 检查是否已存在
   if (categories.value.includes(name)) {
@@ -796,24 +905,28 @@ async function addCategory() {
     return
   }
   
-  // 创建一个空的分类（通过创建一个示例应用，然后删除它）
-  // 或者直接添加到分类列表中
+  saving.value = true
   try {
-    // 创建一个临时应用来建立分类
-    await addNavigation({
-      title: '_temp_category_' + Date.now(),
-      category: name,
-      icon_url: 'box',
-      lan_url: '',
-      wan_url: ''
-    })
+    await createNavigationCategory(name)
     toast.success('分类已创建')
     newCategoryName.value = ''
     await refreshData()
   } catch (err) {
     console.error('创建分类失败:', err)
     toast.error('创建分类失败')
+  } finally {
+    saving.value = false
   }
+}
+
+async function editCategoryInline(name) {
+  renameForm.oldName = name
+  renameForm.newName = name
+  editingCategory.value = name
+  await nextTick()
+  const input = document.querySelector('.category-item .category-inline-input')
+  input?.focus()
+  input?.select()
 }
 
 function renameCategory(oldName) {
@@ -824,10 +937,12 @@ function renameCategory(oldName) {
 }
 
 async function submitRenameCategory() {
+  if (saving.value) return
   const oldName = renameForm.oldName
   const newName = renameForm.newName.trim()
   if (!newName || newName === oldName) {
     renameDialogVisible.value = false
+    editingCategory.value = ''
     return
   }
   if (categories.value.includes(newName)) {
@@ -837,13 +952,10 @@ async function submitRenameCategory() {
 
   saving.value = true
   try {
-    // 更新该分类下的所有应用
-    const appsInCategory = apps.value.filter(app => app.category === oldName)
-    for (const app of appsInCategory) {
-      await updateNavigation(app.id, buildNavigationPayload({ ...app, category: newName }))
-    }
+    await renameNavigationCategory(oldName, newName)
     toast.success('分类已重命名')
     renameDialogVisible.value = false
+    editingCategory.value = ''
     await refreshData()
   } catch (err) {
     console.error('重命名分类失败:', err)
@@ -867,10 +979,7 @@ function deleteCategory(name) {
 
 async function performDeleteCategory(name) {
   try {
-    const appsInCategory = apps.value.filter(app => app.category === name)
-    for (const app of appsInCategory) {
-      await updateNavigation(app.id, buildNavigationPayload({ ...app, category: '' }))
-    }
+    await removeNavigationCategory(name)
     toast.success('分类已删除')
     await refreshData()
   } catch (err) {
@@ -898,6 +1007,7 @@ function closeConfirmDialog() {
 }
 
 async function handleConfirmAction() {
+  if (saving.value) return
   saving.value = true
   try {
     switch (confirmDialog.action) {
@@ -906,6 +1016,9 @@ async function handleConfirmAction() {
         break
       case 'purge-app':
         await performPurgeApp(confirmDialog.target)
+        break
+      case 'purge-selected':
+        await performPurgeSelected(confirmDialog.target)
         break
       case 'regenerate':
         await regenerateNavigation()
@@ -962,7 +1075,21 @@ onUnmounted(() => {
   gap: 12px;
   flex: 1;
   min-width: 0;
+  flex-wrap: wrap;
 }
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.selection-actions > span { white-space: nowrap; }
+.selection-actions .btn { padding-inline: 12px; }
+.selection-delete { color: var(--status-danger-fg); }
+.selection-delete:hover:not(:disabled) { background: var(--status-danger-bg); }
 
 .toolbar-right {
   display: flex;
@@ -987,7 +1114,7 @@ onUnmounted(() => {
   border-radius: 9px;
   background: var(--bg-elevated);
   color: var(--resource-muted);
-  font-size: 0.78rem;
+  font-size: var(--text-body-size);
   cursor: pointer;
   user-select: none;
   transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out);
@@ -1049,20 +1176,20 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 0 14px;
-  height: 38px;
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  height: var(--control-height);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   border: none;
   border-radius: 10px;
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .primary-btn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+
+  background: var(--action-primary-hover);
 }
 
 .primary-btn svg {
@@ -1078,6 +1205,15 @@ onUnmounted(() => {
   min-height: 0;
   flex: 1;
   overflow: auto;
+}
+
+.navigation-content.is-box-selecting { user-select: none; cursor: crosshair; }
+.navigation-selection-box {
+  position: fixed;
+  pointer-events: none;
+  z-index: 110;
+  border: 1px solid var(--focus-ring);
+  background: var(--color-primary-500-15);
 }
 
 /* 加载状态 */
@@ -1210,7 +1346,7 @@ onUnmounted(() => {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 6px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   cursor: pointer;
   transition: all var(--motion-duration-quick);
@@ -1223,7 +1359,7 @@ onUnmounted(() => {
 
 .category-dropdown .dropdown-item.danger:hover {
   background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .category-dropdown .dropdown-item svg {
@@ -1246,7 +1382,7 @@ onUnmounted(() => {
 
 .category-name {
   color: var(--resource-ink);
-  font-size: 0.86rem;
+  font-size: var(--text-body-size);
   font-weight: 700;
 }
 
@@ -1256,7 +1392,7 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--ops-muted-soft);
   color: var(--resource-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   text-align: center;
 }
 
@@ -1291,18 +1427,54 @@ onUnmounted(() => {
   border: 1px solid var(--resource-line);
   border-radius: 10px;
   color: var(--resource-ink);
-  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out), transform var(--motion-duration-quick) var(--motion-ease-out);
+  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out);
   position: relative;
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
 
 .app-card:hover {
   border-color: var(--resource-line-strong);
   background: var(--bg-elevated);
-  transform: translateY(-1px);
+  box-shadow: var(--surface-hover-shadow);
 }
 
 .app-card.is-hidden {
   opacity: 0.6;
+}
+
+.app-card.is-selected {
+  border-color: var(--focus-ring);
+  background: var(--bg-selected);
+  box-shadow: 0 0 0 2px var(--ring-primary), var(--surface-shadow);
+}
+
+.app-card.is-selected.is-hidden { opacity: 1; }
+.app-selection {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.app-selection input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--action-primary-bg);
+  cursor: pointer;
+}
+
+.app-card:hover .app-selection,
+.app-card:focus-within .app-selection,
+.navigation-content.has-selection .app-selection { opacity: 1; }
+
+@media (hover: none) {
+  .app-selection { opacity: 1; }
 }
 
 /* 快捷访问按钮 */
@@ -1325,7 +1497,7 @@ onUnmounted(() => {
   border: 1px solid var(--resource-line);
   border-radius: 6px;
   color: var(--resource-muted);
-  font-size: 0.66rem;
+  font-size: var(--text-meta-size);
   white-space: nowrap;
   cursor: pointer;
   transition: all var(--motion-duration-quick);
@@ -1336,20 +1508,13 @@ onUnmounted(() => {
 }
 
 .quick-btn:hover {
-  background: var(--color-primary-50);
-  border-color: var(--color-primary-200);
-  color: var(--color-primary-600);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .app-card:hover .quick-btn {
   opacity: 1;
-}
-
-.icon-fallback {
-  width: 32px;
-  height: 32px;
-  color: var(--color-primary-500);
-  flex-shrink: 0;
 }
 
 .app-icon {
@@ -1360,19 +1525,39 @@ onUnmounted(() => {
   justify-content: center;
   background: var(--bg-elevated);
   border-radius: 10px;
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   cursor: pointer;
   transition: transform var(--motion-duration-quick);
 }
 
 .app-icon:hover {
-  transform: scale(1.05);
 }
 
-.app-icon img {
+.navigation-app-icon {
+  background: transparent;
+}
+
+.navigation-app-icon:hover {
+  transform: none;
+}
+
+.navigation-app-icon.dynamic-app-icon.size-md :deep(.app-image) {
   width: 32px;
   height: 32px;
   object-fit: contain;
+  padding: 0;
+  background: transparent;
+}
+
+.navigation-app-icon :deep(.generated-icon) {
+  background: transparent !important;
+}
+
+.navigation-app-icon :deep(.generated-icon svg) {
+  width: 32px;
+  height: 32px;
+  color: var(--status-primary-fg) !important;
+  opacity: 1;
 }
 
 .app-info {
@@ -1386,7 +1571,7 @@ onUnmounted(() => {
 
 .app-name {
   color: var(--resource-ink);
-  font-size: 0.8rem;
+  font-size: var(--text-body-size);
   font-weight: 700;
   text-align: center;
   white-space: nowrap;
@@ -1396,7 +1581,6 @@ onUnmounted(() => {
 }
 
 .app-tags {
-  min-height: 18px;
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
@@ -1406,24 +1590,25 @@ onUnmounted(() => {
 .tag {
   padding: 2px 5px;
   border-radius: 5px;
-  font-size: 0.6rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
-  text-transform: uppercase;
 }
 
-.tag.auto {
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+.app-container-name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.tag.ai {
-  background: var(--color-success-100);
-  color: var(--color-success-700);
-}
+.app-tags:empty { display: none; }
 
 .tag.hidden-status {
   background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 .app-actions {
@@ -1457,21 +1642,25 @@ onUnmounted(() => {
 }
 
 .action-btn:hover {
-  background: var(--color-primary-100);
-  border-color: var(--color-primary-200);
-  color: var(--color-primary-600);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .action-btn.restore:hover {
   background: var(--color-success-100);
   border-color: var(--color-success-200);
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
+}
+
+.action-btn.danger, .action-btn-sm.danger {
+  color: var(--status-danger-fg);
 }
 
 .action-btn.danger:hover {
   background: var(--color-danger-100);
   border-color: var(--color-danger-200);
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .action-btn svg {
@@ -1485,7 +1674,7 @@ onUnmounted(() => {
 .action-btn.is-loading {
   cursor: not-allowed;
   opacity: 0.8;
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   border-color: var(--color-primary-200);
 }
 
@@ -1500,7 +1689,7 @@ onUnmounted(() => {
 
 .form-label {
   display: block;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: 6px;
@@ -1515,7 +1704,7 @@ onUnmounted(() => {
   border-radius: 8px;
   background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
@@ -1531,7 +1720,7 @@ onUnmounted(() => {
 }
 
 .form-hint {
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   margin: 6px 0 0;
 }
@@ -1581,32 +1770,32 @@ onUnmounted(() => {
 /* 按钮 */
 .btn {
   padding: 8px 16px;
-  border-radius: 8px;
-  font-size: 0.875rem;
+  border-radius: var(--control-radius);
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .btn-default {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-subtle);
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--action-secondary-border);
   color: var(--text-primary);
 }
 
 .btn-default:hover {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-hover);
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
+  background: var(--action-primary-bg);
   border: none;
-  color: var(--text-inverse);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+
+  background: var(--action-primary-hover);
 }
 
 .btn-primary:disabled {
@@ -1635,8 +1824,8 @@ onUnmounted(() => {
   display: inline-block;
   width: 16px;
   height: 16px;
-  border: 2px solid color-mix(in srgb, var(--text-inverse) 30%, transparent);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
   margin-right: 6px;
@@ -1645,49 +1834,44 @@ onUnmounted(() => {
 
 /* 分类管理 */
 .category-list-manage {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.add-category-row {
-  display: flex;
-  gap: 8px;
-  padding: 4px 0 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  margin-bottom: 4px;
-}
-
-.add-category-row .form-input {
-  flex: 1;
-}
-
-.add-category-row .btn-sm {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 12px;
-  height: 36px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
 }
 
 .category-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
+  min-height: 58px;
   padding: 10px 12px;
-  background: var(--bg-secondary);
-  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--surface-shadow);
 }
 
 .category-item-name {
-  font-size: 0.875rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
 }
 
 .category-item-actions {
   display: flex;
   gap: 6px;
+  opacity: 0;
+  flex-shrink: 0;
 }
+.category-item:hover .category-item-actions, .category-item:focus-within .category-item-actions { opacity: 1; }
+.category-inline-input { min-width: 0; width: 100%; border: 0; outline: none; color: var(--text-primary); font: inherit; background: transparent; }
+.category-inline-input:focus { box-shadow: 0 2px var(--color-primary); }
+.category-append-card { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 10px 12px; border: 1px dashed var(--border-default); border-radius: var(--panel-radius); color: var(--text-secondary); }
+@media (hover: none), (pointer: coarse) { .category-item-actions { opacity: 1; } }
 
 .action-btn-sm {
   display: flex;
@@ -1704,16 +1888,19 @@ onUnmounted(() => {
 }
 
 .action-btn-sm:hover {
-  background: var(--color-primary-100);
-  border-color: var(--color-primary-200);
-  color: var(--color-primary-600);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .action-btn-sm.danger:hover {
   background: var(--color-danger-100);
   border-color: var(--color-danger-200);
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
+
+.ai-entry, .action-btn.ai-entry.is-loading { color: var(--status-info-fg); }
+.ai-entry:hover:not(:disabled) { background: var(--status-info-bg); border-color: var(--border-default); color: var(--status-info-fg); }
 
 .action-btn-sm svg {
   stroke: currentColor;
@@ -1750,4 +1937,8 @@ onUnmounted(() => {
     overflow: visible;
   }
 }
+
+.primary-btn:active:not(:disabled) { background: var(--action-primary-active); }
+
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
 </style>

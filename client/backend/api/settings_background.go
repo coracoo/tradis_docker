@@ -63,5 +63,6 @@ func copySettingsForMaintenance(saved settings.Settings) settings.Settings {
 	snapshot := saved
 	snapshot.VolumeBackupVolumes = append([]string(nil), saved.VolumeBackupVolumes...)
 	snapshot.NotificationEnabledCategories = append([]string(nil), saved.NotificationEnabledCategories...)
+	snapshot.NotificationExternalCategories = append([]string(nil), saved.NotificationExternalCategories...)
 	return snapshot
 }

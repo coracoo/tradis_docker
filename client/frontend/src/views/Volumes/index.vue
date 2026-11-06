@@ -1,5 +1,5 @@
 <template>
-  <ResourceWorkbench class="volumes-page volumes-workbench" role="main" aria-label="数据卷管理" remote-context>
+  <ResourceWorkbench class="volumes-page volumes-workbench" role="main" aria-label="数据卷管理" remote-context :read-state="dockerResources.resources.volumes">
     <template #rail>
       <section class="resource-rail" aria-label="数据卷概览">
         <article v-for="item in volumeRail" :key="item.label" class="rail-card" :class="item.tone">
@@ -54,7 +54,7 @@
       </div>
       <div class="toolbar-right">
         <button
-          v-if="viewMode !== 'grid' && checkedVolumes.length > 0"
+          v-if="checkedVolumes.length > 0"
           v-ripple
           data-remote-write
           class="secondary-btn batch-danger"
@@ -104,7 +104,12 @@
     </template>
 
     <ResourceBoard>
-      <ResourcePanel>
+      <ResourcePanel
+        v-model:checked-keys="checkedVolumeNames"
+        :selection-items="paginatedVolumes"
+        selection-key="Name"
+        :selection-disabled="loading || batchWorking"
+      >
         <CardGrid
           v-if="viewMode === 'grid'"
           :items="paginatedVolumes"
@@ -117,11 +122,22 @@
               v-for="volume in items"
               :key="volume.Name"
               :volume="volume"
+              :data-selection-key="volume.Name"
+              :class="{ 'is-checked': checkedVolumeNames.includes(volume.Name) }"
               :selected="isSelectedVolume(volume)"
               @select="selectVolume(volume)"
               @browse="handleBrowse(volume)"
               @remove="handleRemove(volume)"
-            />
+            >
+              <template #selection>
+                <ResourceSelectionCheckbox
+                  :checked="checkedVolumeNames.includes(volume.Name)"
+                  :label="`选择数据卷 ${volume.Name}`"
+                  :disabled="loading || batchWorking"
+                  @change="toggleVolumeCheck(volume.Name)"
+                />
+              </template>
+            </VolumeCard>
           </template>
         </CardGrid>
 
@@ -131,7 +147,8 @@
           :rows="paginatedVolumes"
           table-key="volumes-v2"
           row-key="Name"
-          :selected-key="selectedVolumeName"
+          :selected-key="selectedSummaryVolume?.Name || ''"
+          :row-class="volume => checkedVolumeNames.includes(volume.Name) ? 'is-checked' : ''"
           :loading="loading"
           aria-label="数据卷列表"
           @select="selectVolume"
@@ -143,7 +160,7 @@
               type="checkbox"
               :checked="allVisibleChecked"
               :indeterminate.prop="partiallyChecked"
-              :disabled="paginatedVolumes.length === 0"
+              :disabled="paginatedVolumes.length === 0 || loading || batchWorking"
               title="全选/取消当前列表全部数据卷"
               @click.stop
               @change="toggleVolumeCheckAll"
@@ -155,6 +172,7 @@
               class="volume-batch-check"
               type="checkbox"
               :checked="checkedVolumeNames.includes(volume.Name)"
+              :disabled="loading || batchWorking"
               title="勾选后可批量删除"
               @click.stop
               @change="toggleVolumeCheck(volume.Name)"
@@ -177,7 +195,6 @@
               </span>
               <span class="resource-name-copy">
                 <strong>{{ volume.Name }}</strong>
-                <small>{{ volume.Driver || 'local' }} · {{ shortMountpoint(volume.Mountpoint) || '-' }}</small>
               </span>
             </button>
           </template>
@@ -194,23 +211,24 @@
           </template>
           <template #cell-containers="{ row: volume }">
             <StatusBadge :status="getContainerCount(volume) > 0 ? 'used' : 'unused'" variant="minimal" />
-            <span v-if="getContainerCount(volume) > 0" class="container-count">({{ getContainerCount(volume) }})</span>
+            <span v-if="getContainerCount(volume) > 0" class="container-count" :aria-label="`${getContainerCount(volume)} 个容器`">{{ formatCountEmoji(getContainerCount(volume)) }}</span>
           </template>
           <template #cell-created="{ row: volume }">{{ formatDate(volume.CreatedAt) }}</template>
           <template #cell-actions="{ row: volume }">
-            <div class="cell-actions" data-remote-write>
-              <button class="table-btn info" title="浏览文件" @click.stop="handleBrowse(volume)">
-                <DynamicIcon name="file-text" :size="14" />
+            <ResourceRowActions class="cell-actions" data-remote-write>
+              <button class="table-btn info" data-resource-action="browse" title="浏览文件" @click.stop="handleBrowse(volume)">
+                <DynamicIcon name="folder-open" :size="14" />
               </button>
               <button
                 class="table-btn danger"
+                data-resource-action="remove"
                 :disabled="getContainerCount(volume) > 0"
                 :title="getContainerCount(volume) > 0 ? '使用中，无法删除' : '删除'"
                 @click.stop="handleRemove(volume)"
               >
-                <DynamicIcon name="trash-2" :size="14" />
+                <DynamicIcon name="delete" :size="14" />
               </button>
-            </div>
+            </ResourceRowActions>
           </template>
           <template #empty>
             <EmptyState v-bind="emptyProps" />
@@ -241,7 +259,7 @@
 
       <div v-if="selectedSummaryVolume" class="context-actions" data-remote-write>
         <button type="button" class="detail-action info" @click="handleBrowse(selectedSummaryVolume)">
-          <DynamicIcon name="file-text" :size="15" />
+          <DynamicIcon name="folder-open" :size="15" />
           浏览文件
         </button>
         <button
@@ -311,7 +329,7 @@
     >
       <template #footer>
         <button class="action-btn secondary" @click="showCreateDialog = false">取消</button>
-        <button class="action-btn primary" @click="handleCreate">创建</button>
+        <button class="action-btn primary" :disabled="singleActions.isRunning(environmentId + ':create')" @click="handleCreate">创建</button>
       </template>
       <div class="form-group">
         <label class="form-label">
@@ -365,18 +383,21 @@
 
     <!-- 文件浏览器对话框 -->
     <Modal
-      v-model:visible="showBrowseDialog"
+      :visible="showBrowseDialog"
       title="卷文件浏览器"
       width="90%"
-      @close="closeBrowseDialog"
+      @update:visible="setBrowseVisible"
     >
       <div class="browse-container">
+        <VolumeFileBrowser v-if="browseSessionId && browseProvider === 'dufs'" ref="fileBrowser" :key="browseSessionId" :session-id="browseSessionId" :volume-name="currentBrowseVolume?.Name" :read-only="browseReadOnly" :environment-id="browseEnvironmentId" />
         <iframe
-          v-if="browseUrl"
+          v-else-if="browseUrl"
           :src="browseUrl"
           class="browse-iframe"
+          title="File Browser 文件管理"
           frameborder="0"
         ></iframe>
+        <div v-else-if="browseError" class="browse-loading" role="alert"><p>{{ browseError }}</p><ActionButton @click="handleBrowse(currentBrowseVolume)">重试</ActionButton></div>
         <div v-else class="browse-loading">
           <Loading />
           <p>正在启动文件浏览器...</p>
@@ -387,6 +408,8 @@
 </template>
 
 <script setup>
+import { useExclusiveAction } from '@/composables/useExclusiveAction.js'
+const singleActions = useExclusiveAction()
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDockerResourcesStore } from '@/stores/dockerResources.js'
@@ -398,12 +421,15 @@ import Pagination from '@/components/ui/Pagination.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import Modal from '@/components/feedback/Modal.vue'
 import Loading from '@/components/feedback/Loading.vue'
+import ActionButton from '@/components/ui/ActionButton.vue'
+import VolumeFileBrowser from './components/VolumeFileBrowser.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import ResourceBoard from '@/components/resource-workbench/ResourceBoard.vue'
 import ResourcePanel from '@/components/resource-workbench/ResourcePanel.vue'
+import ResourceSelectionCheckbox from '@/components/resource-workbench/ResourceSelectionCheckbox.vue'
 import ResourceContextPanel from '@/components/resource-workbench/ResourceContextPanel.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
 import ResourceRelationList from '@/components/resource-workbench/ResourceRelationList.vue'
@@ -412,13 +438,16 @@ import { volumes } from '@edition/api'
 import { useUiStore } from '@/stores/ui.js'
 import { useViewMode } from '@/composables/useViewMode.js'
 import { useSort } from '@/composables/useSort.js'
-import { formatTime } from '@/utils/format.js'
+import { formatResourceTime, formatCountEmoji } from '@/components/resource-workbench/resourcePresentation.js'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { copyToClipboard } from '@/utils/helpers.js'
 import { matchesBooleanFilter } from '@/utils/resourceFilters.js'
-import { notifyBatchResult } from '@/utils/batchFeedback.js'
+import { notifyBatchResult, runBatchTasks, summarizeBatchResults } from '@/utils/batchFeedback.js'
+import { useEnvironmentContext } from '@/composables/useEnvironmentContext'
 
 const dockerResources = useDockerResourcesStore()
 const uiStore = useUiStore()
+const { environmentId } = useEnvironmentContext()
 const router = useRouter()
 
 // 视图模式
@@ -429,10 +458,10 @@ const { sortState, handleSort, setSort, sortData, getSortIcon } = useSort('sort_
 const volumeColumns = [
   { key: 'check', label: '', cellClass: 'cell-check', width: 40, minWidth: 36 },
   { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 210, minWidth: 150, flex: true },
-  { key: 'driver', label: '驱动', sortable: true, width: 74, minWidth: 64 },
   { key: 'mountpoint', label: '挂载点', sortable: true, cellClass: 'cell-mono', width: 170, minWidth: 120 },
-  { key: 'containers', label: '容器数', sortable: true, width: 96, minWidth: 88 },
-  { key: 'created', label: '创建时间', sortable: true, width: 116, minWidth: 96 },
+  { key: 'driver', label: '驱动', sortable: true, width: 74, minWidth: 64 },
+  { key: 'containers', label: '容器数', sortable: true, cellClass: 'volume-container-count', width: 112, minWidth: 88 },
+  { key: 'created', label: '创建', sortable: true, width: 116, minWidth: 96 },
   { key: 'actions', label: '操作', cellClass: 'cell-actions-column', width: 116, minWidth: 106 }
 ]
 const volumeSortableColumns = volumeColumns.filter(column => column.sortable)
@@ -471,6 +500,24 @@ const selectedVolumeName = ref('')
 // 批量删除：仅表格视图提供勾选，勾选键为卷名称。
 const checkedVolumeNames = ref([])
 const batchWorking = ref(false)
+let batchGeneration = 0
+let activeBatchScope = null
+let pageDisposed = false
+
+function isCurrentBatchScope(scope) {
+  return !pageDisposed && activeBatchScope === scope &&
+    scope.generation === batchGeneration && scope.environmentId === environmentId.value
+}
+
+function invalidateRemovalBatch() {
+  batchGeneration += 1
+  activeBatchScope?.controller.abort()
+  activeBatchScope = null
+  batchWorking.value = false
+  checkedVolumeNames.value = []
+}
+
+watch(environmentId, invalidateRemovalBatch, { flush: 'sync' })
 // 批量目标取当前过滤结果中被勾选的卷，保证计数与用户可见范围一致。
 const checkedVolumes = computed(() =>
   filteredVolumes.value.filter(volume => checkedVolumeNames.value.includes(volume.Name))
@@ -508,35 +555,36 @@ function pruneCheckedVolumes() {
   if (next.length !== checkedVolumeNames.value.length) checkedVolumeNames.value = next
 }
 
-// 批量删除：确认后串行逐项调用单卷删除接口，逐条隔离失败并汇总；
+// 批量删除：确认后使用有界请求池调用单卷删除接口，逐条隔离失败并汇总；
 // 正在被容器使用的卷由后端报错计入失败，前端不预检。
 async function batchRemoveVolumes() {
-  const targets = checkedVolumes.value
+  const targets = checkedVolumes.value.map(({ Name }) => ({ Name }))
   if (batchWorking.value || targets.length === 0) return
-  const confirmed = await uiStore.confirm({
-    type: 'danger',
-    title: '批量删除数据卷',
-    message: `确定删除勾选的 ${targets.length} 个数据卷吗？将逐条删除，单个失败后继续删除其余数据卷；正在被容器使用的数据卷会删除失败并计入失败数。`,
-    confirmText: '删除'
-  })
-  if (!confirmed) {
-    return
-  }
+  const scope = { environmentId: environmentId.value, generation: batchGeneration, controller: new AbortController() }
+  activeBatchScope = scope
   batchWorking.value = true
-  let succeeded = 0
-  const failures = []
-  for (const volume of targets) {
-    try {
-      await volumes.remove(volume.Name)
-      succeeded += 1
-    } catch (error) {
-      failures.push({ name: volume.Name, reason: error.message || '' })
+  try {
+    const confirmed = await uiStore.confirm({
+      type: 'danger',
+      title: '批量删除数据卷',
+      message: `确定删除勾选的 ${targets.length} 个数据卷吗？将逐条删除，单个失败后继续删除其余数据卷；正在被容器使用的数据卷会删除失败并计入失败数。`,
+      confirmText: '删除'
+    })
+    if (!confirmed || !isCurrentBatchScope(scope)) return
+    const results = await runBatchTasks(targets,
+      volume => volumes.remove(volume.Name, {}, { environmentId: scope.environmentId, signal: scope.controller.signal }),
+      { isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
+    checkedVolumeNames.value = []
+    await refreshVolumes({ environmentId: scope.environmentId, isActive: () => isCurrentBatchScope(scope) })
+    if (!isCurrentBatchScope(scope)) return
+    notifyBatchResult(uiStore, { label: '批量删除', ...summarizeBatchResults(results, volume => volume.Name) })
+  } finally {
+    if (activeBatchScope === scope) {
+      activeBatchScope = null
+      batchWorking.value = false
     }
   }
-  batchWorking.value = false
-  checkedVolumeNames.value = []
-  await refreshVolumes()
-  notifyBatchResult(uiStore, { label: '批量删除', succeeded, failures })
 }
 
 // 对话框状态
@@ -545,6 +593,8 @@ const showBrowseDialog = ref(false)
 const browseUrl = ref('')
 const browseSessionId = ref('')
 const currentBrowseVolume = ref(null)
+const browseProvider = ref(''), browseReadOnly = ref(true), browseError = ref(''), browseEnvironmentId = ref('local'), fileBrowser = ref(null)
+let browseGeneration = 0, browseController
 
 // 表单数据
 const createForm = ref({
@@ -611,7 +661,7 @@ const volumeRail = computed(() => {
 
 const selectedSummaryVolume = computed(() => {
   if (selectedVolumeName.value) {
-    const selected = volumesList.value.find(volume => volume.Name === selectedVolumeName.value)
+    const selected = paginatedVolumes.value.find(volume => volume.Name === selectedVolumeName.value)
     if (selected) return selected
   }
   return paginatedVolumes.value[0] || null
@@ -676,7 +726,7 @@ async function copyMountpoint(path) {
 // 格式化日期
 function formatDate(dateStr) {
   if (!dateStr) return ''
-  return formatTime(dateStr)
+  return formatResourceTime(dateStr)
 }
 
 // 计算属性
@@ -770,11 +820,11 @@ async function fetchVolumes() {
   }
 }
 
-async function refreshVolumes() {
+async function refreshVolumes({ environmentId, isActive = () => true } = {}) {
   if (volumesBusy.value) return
   try {
-    await dockerResources.loadVolumes({ force: true })
-    pruneCheckedVolumes()
+    await dockerResources.loadVolumes({ force: true, ...(environmentId && { environmentId }) })
+    if (isActive()) pruneCheckedVolumes()
   } catch (error) {
     console.error('刷新卷列表失败:', error)
   }
@@ -805,7 +855,11 @@ function parseKeyValueText(text) {
   return result
 }
 
-async function handleCreate() {
+function handleCreate() {
+  return singleActions.run(environmentId.value + ":" + ("create"), () => handleCreateOnce())
+}
+
+async function handleCreateOnce() {
   if (!createForm.value.name.trim()) {
     uiStore.toastWarning('请输入卷名称')
     return
@@ -834,7 +888,12 @@ async function handleCreate() {
   }
 }
 
-async function handleRemove(volume) {
+function handleRemove(volume) {
+  return singleActions.run(environmentId.value + ":" + (volume.Name), () => handleRemoveOnce(volume))
+}
+
+async function handleRemoveOnce(volume) {
+  const target = environmentId.value
   const containerCount = getContainerCount(volume)
   if (containerCount > 0) {
     uiStore.toastWarning(`该卷有 ${containerCount} 个容器正在使用，无法删除`)
@@ -852,7 +911,8 @@ async function handleRemove(volume) {
   }
 
   try {
-    await volumes.remove(volume.Name)
+    if (target !== environmentId.value) return
+    await volumes.remove(volume.Name, {}, { environmentId: target })
     await refreshVolumes()
   } catch (error) {
     console.error('删除卷失败:', error)
@@ -860,7 +920,12 @@ async function handleRemove(volume) {
   }
 }
 
-async function pruneVolumes() {
+function pruneVolumes() {
+  return singleActions.run(environmentId.value + ":" + ("prune"), () => pruneVolumesOnce())
+}
+
+async function pruneVolumesOnce() {
+  const target = environmentId.value
   closeMoreMenu()
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -872,7 +937,8 @@ async function pruneVolumes() {
     return
   }
   try {
-    await volumes.prune()
+    if (target !== environmentId.value) return
+    await volumes.prune({ environmentId: target })
     await refreshVolumes()
   } catch (error) {
     console.error('清理卷失败:', error)
@@ -881,36 +947,57 @@ async function pruneVolumes() {
 }
 
 async function handleBrowse(volume) {
+  if (!volume || pageDisposed) return
+  closeBrowseDialog()
+  const generation = ++browseGeneration
+  const targetEnvironment = environmentId.value
+  const controller = new AbortController()
+  browseController = controller
+  browseEnvironmentId.value = targetEnvironment
   selectVolume(volume)
   currentBrowseVolume.value = volume
   showBrowseDialog.value = true
   browseUrl.value = ''
   browseSessionId.value = ''
+  browseError.value = ''
   
   try {
-    const res = await volumes.browseStart(volume.Name)
-    // 后端返回 { sessionId, url, readOnly }
+    const res = await volumes.browseStart(volume.Name, { signal: controller.signal, environmentId: targetEnvironment })
+    if (pageDisposed || generation !== browseGeneration || !showBrowseDialog.value) {
+      if (res?.sessionId) void volumes.browseClose(res.sessionId, { environmentId: targetEnvironment }).catch(() => {})
+      return
+    }
+    if (!res?.sessionId || !res?.url) throw new Error('未能建立文件会话，请重试')
     browseSessionId.value = res?.sessionId || ''
+    browseProvider.value = res.provider || 'filebrowser'
+    browseReadOnly.value = res.readOnly !== false
     if (res?.url) {
       browseUrl.value = new URL(res.url, window.location.origin).toString()
     }
   } catch (error) {
-    console.error('启动文件浏览器失败:', error)
-    uiStore.toastError('启动文件浏览器失败: ' + (error.message || '未知错误'))
+    if (!pageDisposed && generation === browseGeneration && !controller.signal.aborted) browseError.value = error.message || '启动文件浏览器失败，请重试'
   }
 }
 
+async function setBrowseVisible(value) {
+  if (value) return
+  const generation = browseGeneration, browser = fileBrowser.value
+  const confirmed = !browser || await browser.confirmLeave()
+  if (confirmed && !pageDisposed && generation === browseGeneration && browser === fileBrowser.value) closeBrowseDialog()
+}
 function closeBrowseDialog() {
+  browseGeneration++
+  browseController?.abort()
   if (browseSessionId.value) {
-    volumes.browseClose(browseSessionId.value).catch(error => {
-      console.warn('关闭文件浏览器会话失败:', error)
-    })
+    void volumes.browseClose(browseSessionId.value, { environmentId: browseEnvironmentId.value }).catch(() => {})
   }
   showBrowseDialog.value = false
   browseUrl.value = ''
   browseSessionId.value = ''
   currentBrowseVolume.value = null
+  browseProvider.value = ''; browseError.value = ''
 }
+watch(environmentId, closeBrowseDialog, { flush: 'sync' })
 
 // 点击外部关闭下拉菜单
 function handleClickOutside(e) {
@@ -928,9 +1015,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (browseSessionId.value) {
-    closeBrowseDialog()
-  }
+  pageDisposed = true
+  invalidateRemovalBatch()
+  closeBrowseDialog()
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
@@ -944,7 +1031,7 @@ onUnmounted(() => {
 }
 
 .batch-danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .content-scroll {
@@ -988,7 +1075,7 @@ onUnmounted(() => {
 .hero-copy h1 {
   margin: 0;
   color: var(--ops-ink);
-  font-size: 1.55rem;
+  font-size: var(--text-page-size);
   line-height: 1.15;
   font-weight: 900;
   letter-spacing: 0;
@@ -1051,7 +1138,7 @@ onUnmounted(() => {
 .rail-copy span,
 .rail-card small {
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
 }
 
@@ -1133,8 +1220,8 @@ onUnmounted(() => {
 }
 
 .sort-direction-btn:hover {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .sort-direction-btn.is-placeholder {
@@ -1212,7 +1299,7 @@ onUnmounted(() => {
 }
 
 .dropdown-item.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .dropdown-item.danger:hover {
@@ -1302,7 +1389,7 @@ onUnmounted(() => {
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .data-table td {
@@ -1352,7 +1439,7 @@ onUnmounted(() => {
   transition: color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out);
 }
 .copyable-text:hover {
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
   border-bottom-color: var(--color-primary-400, var(--color-primary));
 }
 
@@ -1376,14 +1463,18 @@ onUnmounted(() => {
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 .copy-btn-inline:hover {
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
   border-color: var(--color-primary-400, var(--color-primary));
 }
 
 .container-count {
-  margin-left: 4px;
+  margin-left: 0;
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
+
+:deep(.volume-container-count) { gap: 3px; }
+:deep(.volume-container-count .status-badge) { min-width: 0; padding-inline: 0; }
 
 .cell-actions {
   display: flex;
@@ -1408,27 +1499,27 @@ onUnmounted(() => {
 
 /* 浏览 - 浅蓝色 */
 .table-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
 }
 
 .table-btn.info svg {
-  stroke: var(--color-primary-600);
+  stroke: currentColor;
 }
 
 .table-btn.info:hover:not(:disabled) {
-  background: var(--color-primary-200);
-  color: var(--color-primary-700);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .table-btn.info:hover:not(:disabled) svg {
-  stroke: var(--color-primary-700);
+  stroke: currentColor;
 }
 
 /* 删除 - 粉红色 */
 .table-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  background: transparent;
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger svg {
@@ -1436,8 +1527,8 @@ onUnmounted(() => {
 }
 
 .table-btn.danger:hover:not(:disabled) {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .table-btn.danger:hover:not(:disabled) svg {
@@ -1484,7 +1575,7 @@ onUnmounted(() => {
 }
 
 .form-label .required {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .form-input,
@@ -1523,6 +1614,7 @@ select.form-input {
 
 /* Modal 底部按钮 */
 .action-btn {
+  min-height: var(--control-height);
   padding: 8px 16px;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -1533,28 +1625,30 @@ select.form-input {
 }
 
 .action-btn.primary {
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .action-btn.primary:hover {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
 }
 
+.action-btn.primary:active { background: var(--action-primary-active); }
+
 .action-btn.secondary {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-secondary);
 }
 
 .action-btn.secondary:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   color: var(--text-primary);
 }
 
 /* 文件浏览器 */
 .browse-container {
-  height: 70vh;
-  min-height: 500px;
+  height: min(76vh, 900px);
+  min-height: min(500px, 70vh);
   background: var(--bg-secondary);
   border-radius: 8px;
   overflow: hidden;
@@ -1648,10 +1742,8 @@ select.form-input {
   font-size: 0.75rem;
 }
 
-/* Compose/容器工作台基准覆盖 */
+/* 页面外框间距统一由 ResourceWorkbench 提供。 */
 .volumes-page {
-  padding: 22px 24px 0;
-  gap: 14px;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -1677,7 +1769,7 @@ select.form-input {
 }
 
 .hero-copy h1 {
-  font-size: clamp(1.65rem, 1.75vw, 2.25rem);
+  font-size: var(--text-page-size);
   line-height: 1.12;
   font-weight: 800;
 }
@@ -1772,11 +1864,9 @@ select.form-input {
 }
 
 .content-scroll :deep(.volume-card.is-selected) {
-  border-color: color-mix(in srgb, var(--ops-green) 62%, var(--ops-line));
-  box-shadow:
-    inset 4px 0 0 var(--ops-green),
-    0 18px 42px color-mix(in srgb, var(--ops-green) 14%, transparent);
-  animation: volume-card-select var(--motion-duration-fast) var(--motion-ease-out);
+  border-color: var(--border-default);
+  background: var(--bg-selected);
+  box-shadow: none;
 }
 
 .data-table {
@@ -1810,7 +1900,7 @@ select.form-input {
   min-height: 42px;
   padding: 0 8px;
   border-bottom: 1px solid var(--ops-line);
-  background: rgba(238, 243, 247, 0.96);
+  background: var(--bg-elevated);
 }
 
 .table-head > span,
@@ -1824,7 +1914,7 @@ select.form-input {
   border: 0;
   background: transparent;
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1899,13 +1989,11 @@ select.form-input {
 
 .resource-row:active {
   background: var(--ops-row-active);
-  transform: scale(0.992);
 }
 
 .resource-row.selected {
-  animation: volume-row-select var(--motion-duration-fast) var(--motion-ease-out);
-  background: var(--ops-row-hover);
-  box-shadow: inset 4px 0 0 var(--ops-green);
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
 .resource-row:hover {
@@ -1994,7 +2082,7 @@ select.form-input {
 .section-label {
   margin: 0;
   color: var(--ops-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -2033,16 +2121,7 @@ select.form-input {
   flex: 0 0 auto;
   color: var(--ops-muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 0.66rem;
-}
-
-.log-stream-preview li span {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 999px;
-  background: var(--ops-green);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ops-green) 16%, transparent);
+  font-size: var(--text-meta-size);
 }
 
 .log-stream-preview code {
@@ -2058,18 +2137,6 @@ select.form-input {
   0% { transform: none; }
   42% { transform: none; }
   100% { transform: none; }
-}
-
-@keyframes volume-row-select {
-  0% { transform: scale(1); background: var(--ops-row-hover); }
-  44% { transform: scale(0.988); background: var(--ops-row-hover); }
-  100% { transform: scale(1); background: var(--ops-row-hover); }
-}
-
-@keyframes volume-card-select {
-  0% { transform: translateY(0) scale(0.985); }
-  70% { transform: translateY(0) scale(1.006); }
-  100% { transform: translateY(0) scale(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2120,7 +2187,7 @@ select.form-input {
 
 .rail-copy span,
 .rail-card small {
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 @media (max-width: 1280px) {

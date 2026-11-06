@@ -42,6 +42,7 @@ export default defineConfig(({ mode }) => {
         '@edition/global-search-resources': path.resolve(__dirname, isCommunity ? './src/community/globalSearchResources.js' : './src/edition/full/globalSearchResources.js'),
         '@edition/routes': path.resolve(__dirname, isCommunity ? './src/community/routes.js' : './src/edition/full/routes.js'),
         '@edition/overview-remote-environment-rail': path.resolve(__dirname, isCommunity ? './src/community/overviewRemoteEnvironmentRail.js' : './src/edition/full/overviewRemoteEnvironmentRail.js'),
+        '@edition/runner-services': path.resolve(__dirname, isCommunity ? './src/community/runnerServices.js' : './src/edition/full/runnerServices.js'),
         '@edition/router-guard': path.resolve(__dirname, isCommunity ? './src/community/routerGuard.js' : './src/edition/full/routerGuard.js'),
         '@edition/request-environment': path.resolve(__dirname, isCommunity ? './src/community/requestEnvironment.js' : './src/edition/full/requestEnvironment.js'),
         '@edition/environment-context': path.resolve(__dirname, isCommunity ? './src/community/environmentContext.js' : './src/edition/full/environmentContext.js'),
@@ -66,7 +67,9 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': {
           target: `http://${backendHost}:${Number.isFinite(backendPort) ? backendPort : 8080}`,
-          changeOrigin: true,
+          // Cookie-authenticated iframes and streams need the browser's Host
+          // to match Origin at the backend's CSRF gate.
+          changeOrigin: false,
           ws: true,
           secure: false
         },

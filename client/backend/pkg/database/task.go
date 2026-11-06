@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -167,20 +168,19 @@ func AppendTaskLogWithSeqInEnvironment(environmentID string, taskID string, seq 
 	}
 	nowStr := FormatStamp(now)
 
-	tx, err := db.Begin()
+	// 日志落文件（data/logs/tasks/<env>/<taskID>.jsonl），tasks 索引随后
+	// 更新；seq 重复时跳过，与原有 INSERT OR IGNORE 语义一致。
+	path, err := logFilePath(taskLogKind, environmentID, taskID)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.Exec(`
-	    INSERT OR IGNORE INTO task_logs (task_id, environment_id, seq, time, type, message)
-	    VALUES (?, ?, ?, ?, ?, ?)
-	`, taskID, environmentID, seq, nowStr, logType, message); err != nil {
+	if _, err := appendLogLine(path, seq, taskLogFileRecord{Seq: seq, Time: nowStr, Type: logType, Message: message}, func(r taskLogFileRecord) int64 { return r.Seq }); err != nil {
 		return err
 	}
-	_, _ = tx.Exec(`UPDATE tasks SET updated_at = ? WHERE id = ? AND environment_id = ?`, nowStr, taskID, environmentID)
-	return tx.Commit()
+	if _, err := db.Exec(`UPDATE tasks SET updated_at = ? WHERE id = ? AND environment_id = ?`, nowStr, taskID, environmentID); err != nil {
+		return err
+	}
+	return nil
 }
 
 // GetTask 获取任务详情（用于进度查询/断线续看）。
@@ -404,37 +404,66 @@ func getTaskLogsInEnvironment(environmentID, taskID string, afterSeq int64, limi
 	if afterSeq < 0 {
 		afterSeq = 0
 	}
-	order := "ASC"
-	if newestFirst {
-		order = "DESC"
+	// 先读文件，再合并 DB 里的存量行（迁移完成前两者都可能存在，同 seq 以
+	// 文件为准），最后按 seq 定序取窗口。
+	path, err := logFilePath(taskLogKind, environmentID, taskID)
+	if err != nil {
+		return nil, err
 	}
-
+	fileRecords, err := readLogLines[taskLogFileRecord](path)
+	if err != nil {
+		return nil, err
+	}
+	bySeq := make(map[int64]TaskLogRecord, len(fileRecords))
+	for _, record := range fileRecords {
+		if record.Seq <= afterSeq {
+			continue
+		}
+		bySeq[record.Seq] = TaskLogRecord{
+			TaskID: taskID, EnvironmentID: environmentID,
+			Seq: record.Seq, Time: record.Time, Type: record.Type, Message: record.Message,
+		}
+	}
 	rows, err := db.Query(`
 	    SELECT task_id, environment_id, seq, COALESCE(time, ''), COALESCE(type, ''), COALESCE(message, '')
 	    FROM task_logs
 	    WHERE environment_id = ? AND task_id = ? AND seq > ?
-	    ORDER BY seq `+order+`
-	    LIMIT ?
-	`, environmentID, taskID, afterSeq, limit)
+	    ORDER BY seq ASC
+	`, environmentID, taskID, afterSeq)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	out := make([]TaskLogRecord, 0)
 	for rows.Next() {
-		var r TaskLogRecord
-		if err := rows.Scan(&r.TaskID, &r.EnvironmentID, &r.Seq, &r.Time, &r.Type, &r.Message); err != nil {
+		var record TaskLogRecord
+		if err := rows.Scan(&record.TaskID, &record.EnvironmentID, &record.Seq, &record.Time, &record.Type, &record.Message); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
-	}
-	if newestFirst {
-		for left, right := 0, len(out)-1; left < right; left, right = left+1, right-1 {
-			out[left], out[right] = out[right], out[left]
+		if _, ok := bySeq[record.Seq]; !ok {
+			bySeq[record.Seq] = record
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	seqs := make([]int64, 0, len(bySeq))
+	for seq := range bySeq {
+		seqs = append(seqs, seq)
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	if len(seqs) > limit {
+		if newestFirst {
+			seqs = seqs[len(seqs)-limit:]
+		} else {
+			seqs = seqs[:limit]
+		}
+	}
+	out := make([]TaskLogRecord, 0, len(seqs))
+	for _, seq := range seqs {
+		out = append(out, bySeq[seq])
+	}
+	return out, nil
 }
 
 func normalizeTaskEnvironmentID(environmentID string) (string, error) {

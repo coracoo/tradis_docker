@@ -37,7 +37,7 @@ defineProps({
 
 <style scoped>
 .loading-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 9998;
   background: var(--overlay-bg);
@@ -63,7 +63,7 @@ defineProps({
 }
 
 .loading-spinner {
-  color: var(--color-primary-500);
+  color: var(--status-info-fg);
   animation: spin 1s linear infinite;
 }
 
@@ -72,7 +72,7 @@ defineProps({
 }
 
 .loading-text {
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   margin: 0;
 }

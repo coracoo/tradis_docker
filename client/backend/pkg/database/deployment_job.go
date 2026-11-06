@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -396,67 +397,46 @@ func AppendDeploymentJobStep(jobID string, input DeploymentJobStepInput) (Deploy
 	errorCode := strings.TrimSpace(input.ErrorCode)
 	now := time.Now().In(chinaLocation).Format(time.RFC3339)
 
-	for attempt := 0; attempt < 10; attempt++ {
-		tx, err := db.Begin()
-		if err != nil {
-			if retryableSQLiteWriteError(err) && attempt < 9 {
-				continue
-			}
-			return out, err
-		}
-
-		res, err := tx.Exec(`
-			INSERT INTO deployment_job_steps (
-				job_id, seq, type, stage, message, payload_json, error_code, created_at
-			)
-			SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?, ?, ?
-			FROM deployment_job_steps
-			WHERE job_id = ?
-		`, jobID, stepType, stage, message, payloadJSON, errorCode, now, jobID)
-		if err != nil {
-			_ = tx.Rollback()
-			if retryableSQLiteWriteError(err) && attempt < 9 {
-				continue
-			}
-			return out, err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			_ = tx.Rollback()
-			return out, err
-		}
-		if err := tx.QueryRow(`
-			SELECT id, job_id, seq, COALESCE(type, ''), COALESCE(stage, ''),
-			       COALESCE(message, ''), COALESCE(payload_json, ''), COALESCE(error_code, ''),
-			       COALESCE(created_at, '')
-			FROM deployment_job_steps WHERE id = ?
-		`, id).Scan(
-			&out.ID,
-			&out.JobID,
-			&out.Seq,
-			&out.Type,
-			&out.Stage,
-			&out.Message,
-			&out.PayloadJSON,
-			&out.ErrorCode,
-			&out.CreatedAt,
-		); err != nil {
-			_ = tx.Rollback()
-			return DeploymentJobStepRecord{}, err
-		}
-		if _, err := tx.Exec(`UPDATE deployment_jobs SET updated_at = ? WHERE id = ?`, now, jobID); err != nil {
-			_ = tx.Rollback()
-			return DeploymentJobStepRecord{}, err
-		}
-		if err := tx.Commit(); err != nil {
-			if retryableSQLiteWriteError(err) && attempt < 9 {
-				continue
-			}
-			return DeploymentJobStepRecord{}, err
-		}
-		return out, nil
+	// 步骤落文件（data/logs/deployment-jobs/<jobID>.jsonl），seq 由文件最大
+	// seq 与 DB 存量行共同决定，全部在同一把文件锁内完成，等价于
+	// MAX(seq)+1 的并发语义。job 索引行的 updated_at 随后更新。
+	path, err := logFilePath(deploymentJobStepKind, "", jobID)
+	if err != nil {
+		return out, err
 	}
-	return DeploymentJobStepRecord{}, fmt.Errorf("追加部署任务步骤失败：并发重试耗尽")
+	baseline, err := deploymentJobStepBaseline(jobID)
+	if err != nil {
+		return out, err
+	}
+	record, err := appendLogLineAuto(path, baseline, func(seq int64) deploymentJobStepFileRecord {
+		return deploymentJobStepFileRecord{
+			Seq: seq, Type: stepType, Stage: stage, Message: message,
+			PayloadJSON: payloadJSON, ErrorCode: errorCode, CreatedAt: now,
+		}
+	}, func(r deploymentJobStepFileRecord) int64 { return r.Seq })
+	if err != nil {
+		return out, err
+	}
+	if _, err := db.Exec(`UPDATE deployment_jobs SET updated_at = ? WHERE id = ?`, now, jobID); err != nil {
+		return out, err
+	}
+	out = DeploymentJobStepRecord{
+		ID: record.Seq, JobID: jobID, Seq: record.Seq, Type: record.Type, Stage: record.Stage,
+		Message: record.Message, PayloadJSON: record.PayloadJSON, ErrorCode: record.ErrorCode,
+		CreatedAt: record.CreatedAt,
+	}
+	return out, nil
+}
+
+// deploymentJobStepBaseline 返回 DB 里该 job 的现有最大 seq（迁移完成前
+// 存量行仍可能参与编号），没有则返回 0。
+func deploymentJobStepBaseline(jobID string) (int64, error) {
+	var baseline int64
+	err := db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM deployment_job_steps WHERE job_id = ?`, jobID).Scan(&baseline)
+	if err != nil {
+		return 0, err
+	}
+	return baseline, nil
 }
 
 func retryableSQLiteWriteError(err error) bool {
@@ -486,6 +466,26 @@ func GetDeploymentJobStepsAfter(jobID string, afterSeq int64, limit int) ([]Depl
 	if limit > 2000 {
 		limit = 2000
 	}
+	// 文件优先、DB 存量行兜底；同 seq 以文件为准。
+	path, err := logFilePath(deploymentJobStepKind, "", jobID)
+	if err != nil {
+		return nil, err
+	}
+	fileRecords, err := readLogLines[deploymentJobStepFileRecord](path)
+	if err != nil {
+		return nil, err
+	}
+	bySeq := make(map[int64]DeploymentJobStepRecord, len(fileRecords))
+	for _, record := range fileRecords {
+		if record.Seq <= afterSeq {
+			continue
+		}
+		bySeq[record.Seq] = DeploymentJobStepRecord{
+			ID: record.Seq, JobID: jobID, Seq: record.Seq, Type: record.Type, Stage: record.Stage,
+			Message: record.Message, PayloadJSON: record.PayloadJSON, ErrorCode: record.ErrorCode,
+			CreatedAt: record.CreatedAt,
+		}
+	}
 	rows, err := db.Query(`
 		SELECT id, job_id, seq, COALESCE(type, ''), COALESCE(stage, ''),
 		       COALESCE(message, ''), COALESCE(payload_json, ''), COALESCE(error_code, ''),
@@ -493,32 +493,39 @@ func GetDeploymentJobStepsAfter(jobID string, afterSeq int64, limit int) ([]Depl
 		FROM deployment_job_steps
 		WHERE job_id = ? AND seq > ?
 		ORDER BY seq ASC
-		LIMIT ?
-	`, jobID, afterSeq, limit)
+	`, jobID, afterSeq)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	out := make([]DeploymentJobStepRecord, 0)
 	for rows.Next() {
 		var item DeploymentJobStepRecord
 		if err := rows.Scan(
-			&item.ID,
-			&item.JobID,
-			&item.Seq,
-			&item.Type,
-			&item.Stage,
-			&item.Message,
-			&item.PayloadJSON,
-			&item.ErrorCode,
-			&item.CreatedAt,
+			&item.ID, &item.JobID, &item.Seq, &item.Type, &item.Stage,
+			&item.Message, &item.PayloadJSON, &item.ErrorCode, &item.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
-		out = append(out, item)
+		if _, ok := bySeq[item.Seq]; !ok {
+			bySeq[item.Seq] = item
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	seqs := make([]int64, 0, len(bySeq))
+	for seq := range bySeq {
+		seqs = append(seqs, seq)
+	}
+	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	if len(seqs) > limit {
+		seqs = seqs[:limit]
+	}
+	out := make([]DeploymentJobStepRecord, 0, len(seqs))
+	for _, seq := range seqs {
+		out = append(out, bySeq[seq])
+	}
+	return out, nil
 }
 
 func SaveDeploymentManifest(manifest deployment.Manifest) (DeploymentManifestRecord, error) {

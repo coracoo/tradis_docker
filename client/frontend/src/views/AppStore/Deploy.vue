@@ -43,7 +43,9 @@
         <div class="info-card">
           <DynamicAppIcon 
             :name="app.name" 
-            :src="app.logo" 
+            :src="catalogIconSource(app.logo)"
+            prefer-bundled
+            fallback-image="/app-art/tradis-app-default.png"
             size="xl" 
             rounded="12px"
           />
@@ -53,6 +55,8 @@
             <div class="app-tags">
               <span class="tag category">{{ getCategoryCN(app.category) }}</span>
               <span class="tag version">{{ app.version || 'latest' }}</span>
+              <span v-if="app.architectures?.length" class="tag version">{{ containerPlatformLabel(app.architectures) }}</span>
+              <span v-if="deploymentBlockedReason" class="tag category">{{ deploymentBlockedReason }}</span>
             </div>
           </div>
         </div>
@@ -92,13 +96,15 @@
             <span class="service-name">配置分组</span>
             <span class="field-hint">基础配置默认展开，高级配置默认收拢</span>
           </div>
-          <div v-if="serviceGroups.length > 0" class="service-list">
+          <div v-if="serviceGroups.length > 0" class="service-list" role="group" aria-label="部署配置分组">
+            <SlidingSelectionIndicator active-selector=".service-list-item[aria-pressed='true']" />
             <button
               v-for="group in serviceGroups"
               :key="group.serviceName"
               type="button"
               class="service-list-item"
               :class="{ active: activePanelMode === 'service' && selectedServiceName === group.serviceName }"
+              :aria-pressed="activePanelMode === 'service' && selectedServiceName === group.serviceName"
               @click="selectService(group.serviceName)"
             >
               <div class="service-list-main">
@@ -212,7 +218,7 @@
                   </div>
                   <div class="param-value-col">
                     <div class="input-wrapper">
-                      <input
+                      <SecretInput
                         v-model="formValues[config._uid]"
                         :type="config.kind === 'secret' || config.sensitive ? 'password' : 'text'"
                         class="field-input"
@@ -321,7 +327,7 @@
                       </div>
                       <div class="param-value-col">
                         <div class="input-wrapper">
-                          <input
+                          <SecretInput
                             v-model="formValues[config._uid]"
                             :type="config.kind === 'secret' || config.sensitive ? 'password' : 'text'"
                             class="field-input"
@@ -393,7 +399,7 @@
 
         <div class="action-bar">
           <button class="btn secondary" @click="goBack">取消</button>
-          <button class="btn primary" :disabled="deploying || !canDeployAppStore" :title="canDeployAppStore ? '' : '当前远程设备需要支持部署能力，请更新 Agent'" @click="startDeploy">
+          <button class="btn primary" :disabled="deploying || !canDeployAppStore" :title="deploymentBlockedReason" @click="startDeploy">
             <span v-if="deploying" class="spinner"></span>
             <DynamicIcon v-else name="rocket" :size="14" />
             {{ deploying ? '部署中...' : '开始部署' }}
@@ -416,7 +422,7 @@
           <div class="spinner"></div>
           <p>正在准备部署...</p>
         </div>
-        <div v-else ref="logsContainer" class="logs-content ops-console__body">
+        <div v-else ref="logsContainer" class="logs-content ops-console__body" @scroll.passive="onScroll">
           <div
             v-for="(log, idx) in deployLogs"
             :key="idx"
@@ -440,6 +446,7 @@
         </div>
       </div>
       <template #footer>
+        <LogFollowControl :following="following" :has-updates="hasUpdates" @latest="jumpToLatest" />
         <button v-if="!deploying" class="btn primary" @click="finishDeploy">完成</button>
         <template v-else>
           <button class="btn secondary" :disabled="!deployTaskId" @click="handleBackgroundDeploy">后台运行并关闭</button>
@@ -458,17 +465,23 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import SecretInput from '@/components/forms/SecretInput.vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Modal from '@/components/feedback/Modal.vue'
 import CodeEditor from '@/components/ui/CodeEditor.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import LogFollowControl from '@/components/ui/LogFollowControl.vue'
+import { useLogFollow } from '@/composables/useLogFollow.js'
+import SlidingSelectionIndicator from '@/components/ui/SlidingSelectionIndicator.vue'
 import DynamicAppIcon from '@/components/ui/DynamicAppIcon.vue'
+import { catalogIconSource } from '@/utils/appIcons.js'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import {
   cancelDeployTask,
   deployApp,
   getAppDetail,
+  getAppStorePlatform,
   getAppVars,
   getDeployTask,
   getDeployTaskEventsUrl,
@@ -482,13 +495,27 @@ import { createTemplateManifestForm, manifestInputLevel, manifestInputsToSchema,
 import { remoteCapabilityAllowed, useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import { deploymentPreflightConfirmation } from '@/utils/deploymentPreflight.js'
 import { reportSuccessfulAppStoreDeployment } from '@edition/appstore-post-deploy'
+import { containerPlatformCompatibility, containerPlatformLabel } from '@/utils/containerPlatform.js'
 
 const uiStore = useUiStore()
 
-const { isRemoteEnvironment, environment } = useEnvironmentContext()
-const canDeployAppStore = computed(() => !isRemoteEnvironment.value || [
+const { isRemoteEnvironment, environment, environmentId } = useEnvironmentContext()
+const targetArchitecture = ref('')
+let platformRequest = 0
+watch(environmentId, async (id) => {
+  const request = ++platformRequest
+  targetArchitecture.value = ''
+  try {
+    const result = await getAppStorePlatform(id)
+    if (request === platformRequest) targetArchitecture.value = result?.architecture || ''
+  } catch { /* Keep an unavailable target unknown. */ }
+}, { immediate: true })
+const canDeployAppStore = computed(() => containerPlatformCompatibility(targetArchitecture.value, app.value.architectures) !== 'unsupported' && (!isRemoteEnvironment.value || [
   'deployment.preflight', 'deployment.apply', 'deployment.inspect', 'deployment.cancel'
-].every(capability => remoteCapabilityAllowed(environment.value, capability)))
+].every(capability => remoteCapabilityAllowed(environment.value, capability))))
+const deploymentBlockedReason = computed(() => containerPlatformCompatibility(targetArchitecture.value, app.value.architectures) === 'unsupported'
+  ? `应用与当前 Docker 架构 ${targetArchitecture.value} 不兼容`
+  : canDeployAppStore.value ? '' : '当前远程设备需要支持部署能力，请更新 Agent')
 
 const DEPLOY_TASK_STATE_KEY = 'tradis:appstore:deploy-task'
 
@@ -530,6 +557,12 @@ const deploying = ref(false)
 const showDeployModal = ref(false)
 const deployLogs = ref([])
 const logsContainer = ref(null)
+const { following, hasUpdates, onScroll, onContentChange, jumpToLatest, reset: resetLogFollow } = useLogFollow(logsContainer)
+watch(() => deployLogs.value.length, () => { if (showDeployModal.value) onContentChange() })
+watch(showDeployModal, visible => {
+  resetLogFollow()
+  if (visible && deployLogs.value.length) onContentChange()
+})
 const advancedModeEnabled = ref(false)
 const activePanelMode = ref('service')
 const selectedServiceName = ref('')
@@ -1129,6 +1162,7 @@ async function startDeploy() {
     return
   }
   deploying.value = true
+  resetLogFollow()
   deployLogs.value = []
   showDeployModal.value = true
 
@@ -1222,12 +1256,6 @@ function connectDeployLogs(taskId, taskEnvironmentId = environment.value?.id || 
         time: normalizeLogTime(data.time)
       })
 
-      nextTick(() => {
-        if (logsContainer.value) {
-          logsContainer.value.scrollTop = logsContainer.value.scrollHeight
-        }
-      })
-
       if (type === 'result') {
         deploying.value = false
         abortingDeploy.value = false
@@ -1274,6 +1302,7 @@ async function restoreDeployTask() {
 
     showDeployModal.value = true
     deploying.value = !isTerminalStatus(task.status)
+    resetLogFollow()
     deployLogs.value = []
     deployTaskId.value = String(state.taskId)
     connectDeployLogs(state.taskId, taskEnvironmentId)
@@ -1399,15 +1428,15 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .back-btn:hover {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .page-title {
   min-width: 0;
   overflow: hidden;
-  font-size: 0.9375rem;
+  font-size: var(--text-page-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -1488,6 +1517,7 @@ watch(advancedModeEnabled, (enabled) => {
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 16px;
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
 
 /* 字段包装器 */
@@ -1504,7 +1534,7 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .required {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
   margin-left: 2px;
 }
 
@@ -1544,6 +1574,9 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .service-list {
+  --selection-indicator-bg: var(--bg-selected);
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1558,18 +1591,28 @@ watch(advancedModeEnabled, (enabled) => {
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   background: var(--bg-secondary);
   text-align: left;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.service-list-item:hover,
-.service-list-item.active,
+.service-list-item {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+.service-list-item:hover:not(.active),
 .quick-entry-btn:hover {
-  border-color: var(--color-primary-500);
-  box-shadow: 0 0 0 3px var(--ring-primary);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  box-shadow: none;
+}
+
+.service-list-item.active {
+  border-color: var(--border-default);
 }
 
 .quick-entry-card.active {
@@ -1654,7 +1697,7 @@ watch(advancedModeEnabled, (enabled) => {
   font-size: 0.75rem;
   padding: 2px 8px;
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
   border-radius: 10px;
   font-weight: 500;
 }
@@ -1722,8 +1765,8 @@ watch(advancedModeEnabled, (enabled) => {
   display: flex;
   align-items: center;
   padding: 10px 14px;
-  background: var(--bg-tertiary);
-  border-bottom: 1px solid var(--border-subtle);
+  background: var(--section-surface);
+  border-bottom: 1px solid var(--section-border);
 }
 
 .section-title-bar.collapsible {
@@ -1756,8 +1799,8 @@ watch(advancedModeEnabled, (enabled) => {
 .badge {
   font-size: 0.75rem;
   padding: 1px 6px;
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
   border-radius: 10px;
   font-weight: 500;
 }
@@ -1773,7 +1816,7 @@ watch(advancedModeEnabled, (enabled) => {
 
 /* 高级配置特殊样式 - 仅图标变色 */
 .config-section.advanced .title-icon {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 /* 配置行列表 */
@@ -1915,7 +1958,7 @@ watch(advancedModeEnabled, (enabled) => {
 
 .advanced-yaml-card .service-count {
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
 }
 
 .service-config-card {
@@ -1924,12 +1967,13 @@ watch(advancedModeEnabled, (enabled) => {
 
 /* 信息卡片 */
 .info-card {
-  background: var(--bg-elevated);
+  background: var(--detail-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 16px;
   display: flex;
   gap: 12px;
+  border-color: var(--border-subtle);
 }
 
 .app-info {
@@ -1979,7 +2023,7 @@ watch(advancedModeEnabled, (enabled) => {
 
 .tag.category {
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
 }
 
 .tag.version {
@@ -2000,7 +2044,7 @@ watch(advancedModeEnabled, (enabled) => {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
   font-size: 0.8125rem;
   font-weight: 500;
   margin-bottom: 8px;
@@ -2020,10 +2064,11 @@ watch(advancedModeEnabled, (enabled) => {
 
 /* 侧边卡片 */
 .side-card {
-  background: var(--bg-elevated);
+  background: var(--detail-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   overflow: hidden;
+  border-color: var(--border-subtle);
 }
 
 .side-header {
@@ -2102,13 +2147,14 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .btn {
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 8px 14px;
   border-radius: 8px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
@@ -2117,39 +2163,42 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .btn.small {
+  min-height: var(--control-height-sm);
   padding: 6px 10px;
-  font-size: 0.75rem;
+  font-size: var(--text-code-size);
 }
 
 .btn.primary {
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
 }
 
+.btn.primary:active:not(:disabled) { background: var(--action-primary-active); }
+
 .btn.secondary {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
 }
 
 .btn.secondary:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   border-color: var(--border-medium);
 }
 
 .btn.danger {
   background: var(--bg-elevated);
-  color: #b0705c;
-  border: 1px solid #e3c3b3;
+  color: var(--status-danger-fg);
+  border: 1px solid var(--border-default);
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: #f6e8e0;
-  border-color: #ddbbaa;
+  background: var(--status-danger-bg);
+  border-color: var(--color-danger-200);
 }
 
 .btn:disabled {
@@ -2196,16 +2245,16 @@ watch(advancedModeEnabled, (enabled) => {
 }
 
 .log-line.error {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .log-line.success,
 .log-line.result {
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
 }
 
 .log-line.warning {
-  color: var(--color-warning-600);
+  color: var(--status-warning-fg);
 }
 
 /* 响应式 */

@@ -65,6 +65,20 @@ type loadedComposeConfig struct {
 	ModifiedAt   time.Time
 }
 
+func composeConfigDiagnostic(detail string) string {
+	return sanitizeRuntimeLogLine(logging.RedactText(strings.TrimSpace(detail)))
+}
+
+// Parser diagnostics are actionable user errors in production too. Keep this
+// response scoped to Compose validation rather than exposing arbitrary errors.
+func respondComposeConfigParseError(c *gin.Context, message string, err error) {
+	detail := composeConfigDiagnostic(describeExecError(err))
+	c.JSON(http.StatusBadRequest, gin.H{
+		"code": "COMPOSE_CONFIG_INVALID", "message": message,
+		"error": message + ":\n" + detail, "details": detail,
+	})
+}
+
 func previewComposeConfig(c *gin.Context) {
 	target, ok := prepareComposeHistoryRequest(c)
 	if !ok {
@@ -86,7 +100,7 @@ func previewComposeConfig(c *gin.Context) {
 	}
 	preview, err := composehistory.BuildPreview(current.YAML, normalizeConfigText(request.YAML), current.Env, normalizeConfigText(request.Env))
 	if err != nil {
-		respondError(c, http.StatusBadRequest, "无法生成配置变更预览", err)
+		respondComposeConfigParseError(c, "无法生成配置变更预览", err)
 		return
 	}
 	c.JSON(http.StatusOK, preview)
@@ -111,7 +125,7 @@ func applyComposeConfig(c *gin.Context) {
 	}
 
 	name := target.DisplayName
-	unlock := lockComposeProjectMutation(target.ComposeProjectName)
+	unlock := lockComposeProjectMutation(target.ProjectDir)
 	defer unlock()
 	current, err := loadComposeConfigTarget(target)
 	if err != nil {
@@ -120,29 +134,20 @@ func applyComposeConfig(c *gin.Context) {
 	}
 	preview, err := composehistory.BuildPreview(current.YAML, request.YAML, current.Env, request.Env)
 	if err != nil {
-		respondError(c, http.StatusBadRequest, "无法验证配置变更", err)
+		respondComposeConfigParseError(c, "无法验证配置变更", err)
 		return
 	}
 	if preview.BaseHash != request.BaseHash {
 		respondComposeConfigConflict(c)
 		return
 	}
-	if !preview.HasChanges {
-		c.JSON(http.StatusOK, gin.H{
-			"changed": false, "yamlChanged": false, "envChanged": false,
-			"historyCreated": false, "currentHash": preview.BaseHash,
-			"message": "配置未发生变化",
-		})
-		return
-	}
-
 	historyInserted, err := persistComposeConfigChange(name, current, preview, request.YAML, request.Env, "manual_edit")
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "保存 Compose 配置失败", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"changed": true, "yamlChanged": preview.YAMLChanged, "envChanged": preview.EnvChanged,
+		"changed": preview.HasChanges, "yamlChanged": preview.YAMLChanged, "envChanged": preview.EnvChanged,
 		"historyCreated": historyInserted, "currentHash": preview.CandidateHash,
 		"message": "配置已保存",
 	})
@@ -155,10 +160,10 @@ func persistComposeConfigChange(name string, current loadedComposeConfig, previe
 		return false, fmt.Errorf("保存当前配置历史失败: %w", err)
 	}
 	updates := make([]composehistory.FileUpdate, 0, 2)
-	if preview.YAMLChanged {
+	if current.YAML != candidateYAML {
 		updates = append(updates, composehistory.FileUpdate{Path: current.YAMLPath, Content: []byte(candidateYAML), Mode: 0644})
 	}
-	if preview.EnvChanged {
+	if current.Env != candidateEnv {
 		updates = append(updates, composehistory.FileUpdate{Path: current.EnvPath, Content: []byte(candidateEnv), Mode: 0600})
 	}
 	updates = append(updates, extra...)
@@ -217,7 +222,7 @@ func listComposeConfigHistory(c *gin.Context) {
 	}
 	currentHash, err := composehistory.YAMLHash(current.YAML)
 	if err != nil {
-		respondError(c, http.StatusBadRequest, "当前 Compose YAML 无效", err)
+		respondComposeConfigParseError(c, "当前 Compose YAML 无效", err)
 		return
 	}
 	records, err := database.ListComposeHistory(localComposeHistoryEnvironment, name, composehistory.RetentionLimit)
@@ -254,7 +259,7 @@ func previewComposeHistoryRestore(c *gin.Context) {
 	}
 	preview, err := composehistory.BuildPreview(current.YAML, historicalYAML, current.Env, current.Env)
 	if err != nil {
-		respondError(c, http.StatusBadRequest, "历史配置无效，无法恢复", err)
+		respondComposeConfigParseError(c, "历史配置无效，无法恢复", err)
 		return
 	}
 	c.JSON(http.StatusOK, preview)
@@ -277,7 +282,7 @@ func restoreComposeHistory(c *gin.Context) {
 	}
 
 	name := target.DisplayName
-	unlock := lockComposeProjectMutation(target.ComposeProjectName)
+	unlock := lockComposeProjectMutation(target.ProjectDir)
 	defer unlock()
 	current, historicalYAML, ok := loadHistoricalComposeCandidate(c, target)
 	if !ok {
@@ -285,7 +290,7 @@ func restoreComposeHistory(c *gin.Context) {
 	}
 	preview, err := composehistory.BuildPreview(current.YAML, historicalYAML, current.Env, current.Env)
 	if err != nil {
-		respondError(c, http.StatusBadRequest, "历史配置无效，无法恢复", err)
+		respondComposeConfigParseError(c, "历史配置无效，无法恢复", err)
 		return
 	}
 	if preview.BaseHash != request.BaseHash {
@@ -395,7 +400,7 @@ func loadHistoricalComposeCandidate(c *gin.Context, target composeOperationTarge
 	}
 	historicalYAML = normalizeConfigText(historicalYAML)
 	if _, err := composehistory.YAMLHash(historicalYAML); err != nil {
-		respondError(c, http.StatusBadRequest, "历史配置无效，无法恢复", err)
+		respondComposeConfigParseError(c, "历史配置无效，无法恢复", err)
 		return loadedComposeConfig{}, "", false
 	}
 	return current, historicalYAML, true

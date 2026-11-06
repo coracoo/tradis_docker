@@ -78,19 +78,19 @@ function removeToast(id) {
 }
 
 .toast-success {
-  border-left-color: var(--color-success-500);
+  border-left-color: var(--status-success-indicator);
 }
 
 .toast-error {
-  border-left-color: var(--color-danger-500);
+  border-left-color: var(--status-danger-indicator);
 }
 
 .toast-warning {
-  border-left-color: var(--color-warning-500);
+  border-left-color: var(--status-warning-indicator);
 }
 
 .toast-info {
-  border-left-color: var(--color-primary-500);
+  border-left-color: var(--status-info-indicator);
 }
 
 .toast-icon {
@@ -109,19 +109,19 @@ function removeToast(id) {
 }
 
 .toast-success .toast-icon {
-  color: var(--color-success-500);
+  color: var(--status-success-fg);
 }
 
 .toast-error .toast-icon {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .toast-warning .toast-icon {
-  color: var(--color-warning-500);
+  color: var(--status-warning-fg);
 }
 
 .toast-info .toast-icon {
-  color: var(--color-primary-500);
+  color: var(--status-info-fg);
 }
 
 .toast-content {
@@ -131,10 +131,11 @@ function removeToast(id) {
 
 .toast-message {
   display: block;
-  font-size: 0.9375rem;
-  color: var(--text-primary);
+  font-size: var(--text-message-size);
+  color: var(--text-message-color);
   line-height: 1.4;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .toast-close {

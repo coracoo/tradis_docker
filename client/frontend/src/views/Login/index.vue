@@ -39,7 +39,6 @@
                 :class="{ 'error': errors.username }"
                 placeholder="请输入用户名"
                 autocomplete="username"
-                @keyup.enter="handleLogin"
               />
             </div>
             <p v-if="errors.username" class="error-text">{{ errors.username }}</p>
@@ -58,7 +57,6 @@
                 :class="{ 'error': errors.password }"
                 placeholder="请输入密码"
                 autocomplete="current-password"
-                @keyup.enter="handleLogin"
               />
               <button type="button" class="toggle-password" @click="showPassword = !showPassword">
                 <svg v-if="showPassword" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -76,12 +74,7 @@
             </label>
           </div>
           
-          <button type="submit" class="login-btn" :disabled="loading">
-            <span v-if="loading" class="btn-loader">
-              <svg class="animate-spin" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-            </span>
-            <span v-else>登 录</span>
-          </button>
+          <ActionButton html-type="submit" type="primary" class="login-btn" text="登录" block :loading="loading" />
           
           <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
         </form>
@@ -147,12 +140,7 @@
             <p v-if="passwordErrors.confirmPassword" class="error-text">{{ passwordErrors.confirmPassword }}</p>
           </div>
           
-          <button type="submit" class="login-btn" :disabled="loading">
-            <span v-if="loading" class="btn-loader">
-              <svg class="animate-spin" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
-            </span>
-            <span v-else>修改密码并登录</span>
-          </button>
+          <ActionButton html-type="submit" type="primary" class="login-btn" text="修改密码并登录" block :loading="loading" />
           
           <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
         </form>
@@ -161,7 +149,7 @@
     
     <!-- 版本信息 -->
     <div class="version-info">
-      <span>TRADIS v0.9.8</span><!-- x-release-please-version -->
+      <span>TRADIS v0.9.9</span><!-- x-release-please-version -->
     </div>
   </div>
 </template>
@@ -171,6 +159,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useThemeStore } from '@/stores/theme.js'
 import { api } from '@/utils/request.js'
+import ActionButton from '@/components/ui/ActionButton.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -419,26 +408,22 @@ async function handleChangePassword() {
 .bg-gradient {
   position: absolute;
   inset: 0;
-  background: radial-gradient(ellipse at 50% 0%, var(--primary-100) 0%, transparent 50%);
+  background: var(--bg-secondary);
 }
 
 html.dark .bg-gradient {
-  background: radial-gradient(ellipse at 50% 0%, var(--color-primary-500-15) 0%, transparent 50%);
+  background: var(--bg-secondary);
 }
 
 .bg-pattern {
   position: absolute;
   inset: 0;
   opacity: 0.3;
-  background-image: 
-    radial-gradient(circle at 20% 80%, var(--primary-200) 0%, transparent 30%),
-    radial-gradient(circle at 80% 20%, var(--primary-200) 0%, transparent 30%);
+  background: transparent;
 }
 
 html.dark .bg-pattern {
-  background-image: 
-    radial-gradient(circle at 20% 80%, var(--ring-primary) 0%, transparent 30%),
-    radial-gradient(circle at 80% 20%, var(--ring-primary) 0%, transparent 30%);
+  background: transparent;
 }
 
 /* 主题切换按钮 */
@@ -518,21 +503,21 @@ html.dark .bg-pattern {
   width: 4rem;
   height: 4rem;
   border-radius: 1rem;
-  background-color: var(--color-primary-500);
-  color: var(--text-inverse);
-  box-shadow: 0 10px 15px -3px var(--color-primary-500-30);
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
   margin-bottom: 1rem;
 }
 
 .logo-title {
-  font-size: 1.5rem;
+  font-size: var(--text-metric-size);
   font-weight: 700;
   color: var(--text-primary);
   letter-spacing: -0.025em;
 }
 
 .logo-subtitle {
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   margin-top: 0.25rem;
 }
@@ -550,7 +535,7 @@ html.dark .bg-pattern {
 
 .form-label {
   display: block;
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   color: var(--text-secondary);
   margin-bottom: 0.375rem;
@@ -576,7 +561,7 @@ html.dark .bg-pattern {
   border: 1px solid var(--border-default);
   border-radius: 0.5rem;
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
@@ -616,8 +601,8 @@ html.dark .bg-pattern {
 
 .error-text {
   margin-top: 0.375rem;
-  font-size: 0.875rem;
-  color: var(--color-danger-600);
+  font-size: var(--text-body-size);
+  color: var(--status-danger-fg);
 }
 
 /* 选项 */
@@ -651,77 +636,33 @@ html.dark .bg-pattern {
 }
 
 .remember-me input:checked + .checkmark {
-  background-color: var(--color-primary-500);
-  border-color: var(--color-primary-500);
+  background-color: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
 }
 
 .remember-me input:checked + .checkmark::after {
   content: '';
   width: 0.375rem;
   height: 0.625rem;
-  border-right: 2px solid white;
-  border-bottom: 2px solid white;
+  border-right: 2px solid var(--action-primary-fg);
+  border-bottom: 2px solid var(--action-primary-fg);
   transform: rotate(45deg) translate(-1px, -1px);
 }
 
 .label-text {
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
-}
-
-/* 登录按钮 */
-.login-btn {
-  width: 100%;
-  padding: 0.625rem 1rem;
-  border-radius: 0.5rem;
-  background-color: var(--color-primary-600);
-  color: var(--text-inverse);
-  font-weight: 500;
-  font-size: 0.875rem;
-  border: none;
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-  box-shadow: 0 10px 15px -3px var(--color-primary-500-30);
-}
-
-.login-btn:hover:not(:disabled) {
-  background-color: var(--color-primary-700);
-  box-shadow: 0 20px 25px -5px var(--color-primary-500-30);
-}
-
-.login-btn:active:not(:disabled) {
-  background-color: var(--color-primary-800);
-  transform: translateY(1px);
-}
-
-.login-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.btn-loader {
-  display: inline-flex;
-}
-
-.animate-spin {
-  animation: spin 1s linear infinite;
 }
 
 /* 错误提示 */
 .form-error {
   padding: 0.75rem;
   border-radius: 0.5rem;
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   text-align: center;
-  background-color: var(--color-danger-50);
-  color: var(--color-danger-700);
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger-fg);
   border: 1px solid var(--color-danger-200);
-}
-
-html.dark .form-error {
-  background-color: rgba(239, 68, 68, 0.1);
-  color: var(--color-danger-300);
-  border-color: rgba(239, 68, 68, 0.3);
 }
 
 /* 密码修改提示 */
@@ -732,15 +673,9 @@ html.dark .form-error {
   padding: 0.75rem;
   border-radius: 0.5rem;
   margin-bottom: 1rem;
-  background-color: var(--color-warning-50);
-  color: var(--color-warning-700);
+  background-color: var(--status-warning-bg);
+  color: var(--status-warning-fg);
   border: 1px solid var(--color-warning-200);
-}
-
-html.dark .password-change-notice {
-  background-color: rgba(245, 158, 11, 0.1);
-  color: var(--color-warning-300);
-  border-color: rgba(245, 158, 11, 0.3);
 }
 
 .notice-icon {
@@ -753,7 +688,8 @@ html.dark .password-change-notice {
   bottom: 1rem;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-disabled);
 }
+
 </style>

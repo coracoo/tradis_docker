@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"dockerpanel/backend/internal/templatecompiler"
@@ -318,10 +317,8 @@ func deployApp(c *gin.Context) {
 
 	// 先在启动 goroutine 前注册取消回调，避免 cancel API 在任务刚创建、goroutine 尚未注册
 	// 的窗口期被调用时，取消信号丢失导致任务无法被终止。
-	ctx, cancel := context.WithCancel(context.Background())
-	registerComposeTaskCancel(taskID, cancel)
-
-	go func(taskId string, appId string, deployReq DeployRequest, startSeq int64, ctx context.Context) {
+	if !launchLocalTask(taskID, 0, func(ctx context.Context) {
+		taskId, appId, deployReq, startSeq := taskID, id, req, seq
 		seq := startSeq
 		var logMu sync.Mutex
 		appendLog := func(logType string, message string) {
@@ -357,8 +354,7 @@ func deployApp(c *gin.Context) {
 			if st != "success" && st != "error" && st != "failed" && st != "completed" {
 				return
 			}
-			msg := fmt.Sprintf("应用 %s 部署任务结束", notifyName)
-			typ := "info"
+			var msg, typ string
 			if st == "success" || st == "completed" {
 				typ = "success"
 				msg = fmt.Sprintf("应用 %s 部署成功", notifyName)
@@ -413,6 +409,21 @@ func deployApp(c *gin.Context) {
 			return
 		}
 
+		profileValue, _ := os.LookupEnv("COMPOSE_PROFILES")
+		profiles := deployment.ComposeProfilesFromEnvironment(profileValue)
+		for _, file := range renderedBundle.Files {
+			if filepath.Clean(file.Path) == ".env" {
+				if _, declared := parseDotenvToMap(file.Content)["COMPOSE_PROFILES"]; declared {
+					profiles = appStoreProfiles(file.Content)
+				}
+			}
+		}
+		if platformErr := validateAppStorePlatform(appStoreTargetPlatform(ctx, database.LocalEnvironmentID), app, renderedBundle.Compose, profiles...); platformErr != nil {
+			errMsg := "应用与目标设备架构不兼容: " + platformErr.Error()
+			appendLog("error", errMsg)
+			finish("error", nil, errMsg)
+			return
+		}
 		projectName, composeDir, dirErr := reserveAppStoreProjectDir(getProjectsBaseDir(), baseName)
 		if dirErr != nil {
 			errMsg := "创建部署目录失败: " + dirErr.Error()
@@ -463,13 +474,26 @@ func deployApp(c *gin.Context) {
 		commandEnv := []string{"COMPOSE_PROGRESS=plain", "COMPOSE_NO_COLOR=1"}
 
 		appendLog("info", "正在校验 Docker Compose 配置...")
-		if output, configErr := runDockerCombinedOutput(ctx, composeDir, commandEnv, []string{"compose", "config", "--quiet"}); configErr != nil {
-			errMsg := strings.TrimSpace(string(output))
-			if errMsg == "" {
-				errMsg = configErr.Error()
-			}
+		output, configErr := resolveAppStoreCompose(ctx, composeDir, commandEnv)
+		if cancelIfRequested() {
+			_ = os.RemoveAll(composeDir)
+			return
+		}
+		if configErr != nil {
+			errMsg := appStoreDiagnostic(configErr.Error())
 			appendLog("error", "Compose 配置校验失败: "+errMsg)
 			finish("error", nil, errMsg)
+			_ = os.RemoveAll(composeDir)
+			return
+		}
+		if err := checkAppStoreContainerNames(ctx, output); err != nil {
+			if cancelIfRequested() {
+				_ = os.RemoveAll(composeDir)
+				return
+			}
+			message := appStoreDiagnostic(err.Error())
+			appendLog("error", message)
+			finish("error", nil, message)
 			_ = os.RemoveAll(composeDir)
 			return
 		}
@@ -510,37 +534,12 @@ func deployApp(c *gin.Context) {
 			return
 		}
 
+		var outputTail appStoreOutputTail
 		streamPipe := func(r io.Reader) {
-			buf := make([]byte, 4096)
-			var acc []byte
-			lastFlush := time.Now()
-			flush := func() {
-				if len(acc) == 0 {
-					return
-				}
-				chunks := strings.Split(strings.ReplaceAll(string(acc), "\r", "\n"), "\n")
-				for _, c := range chunks {
-					line := strings.TrimSpace(c)
-					if line != "" {
-						appendLog("info", line)
-					}
-				}
-				acc = acc[:0]
-				lastFlush = time.Now()
-			}
-			for {
-				n, err := r.Read(buf)
-				if n > 0 {
-					acc = append(acc, buf[:n]...)
-					if bytes.Contains(buf[:n], []byte{'\n'}) || bytes.Contains(buf[:n], []byte{'\r'}) || time.Since(lastFlush) > 2*time.Second {
-						flush()
-					}
-				}
-				if err != nil {
-					flush()
-					return
-				}
-			}
+			streamAppStoreOutput(r, func(line string) {
+				outputTail.append(line)
+				appendLog("info", line)
+			})
 		}
 
 		var streamWG sync.WaitGroup
@@ -569,16 +568,17 @@ func deployApp(c *gin.Context) {
 			return
 		}
 		if waitErr != nil {
-			appendLog("error", fmt.Sprintf("部署命令执行失败: %v", waitErr))
+			detail := outputTail.failure(waitErr)
+			appendLog("error", "部署命令执行失败: "+detail)
 			appendLog("info", "项目配置和已生成数据将保留，可在 Compose 页面管理")
 			appendLog("info", "正在清理失败的部署资源...")
 			if cleanupErr := rollbackAppStoreDeployment(composeDir, commandEnv); cleanupErr != nil {
-				message := waitErr.Error() + "; 资源清理失败，项目目录已保留: " + cleanupErr.Error()
+				message := detail + "; 资源清理失败，项目目录已保留: " + cleanupErr.Error()
 				appendLog("error", message)
 				finish("error", nil, message)
 				return
 			}
-			finish("error", nil, waitErr.Error())
+			finish("error", nil, detail)
 			return
 		}
 
@@ -600,12 +600,12 @@ func deployApp(c *gin.Context) {
 			owners := map[string][]int{}
 			if cli, err := docker.NewDockerClient(); err == nil {
 				defer cli.Close()
-				containers, cerr := cli.ContainerList(context.Background(), types.ContainerListOptions{
+				containers, cerr := cli.ContainerList(ctx, types.ContainerListOptions{
 					All:     true,
 					Filters: filters.NewArgs(filters.Arg("label", "com.docker.compose.project="+projectName)),
 				})
 				if cerr == nil && len(containers) == 0 {
-					containers, _ = cli.ContainerList(context.Background(), types.ContainerListOptions{All: true})
+					containers, _ = cli.ContainerList(ctx, types.ContainerListOptions{All: true})
 					var filtered []types.Container
 					for _, ctr := range containers {
 						if ctr.Labels["com.docker.compose.project"] == projectName {
@@ -627,9 +627,7 @@ func deployApp(c *gin.Context) {
 					}
 				}
 			} else {
-				for _, p := range usedPorts {
-					owners[projectName] = append(owners[projectName], p)
-				}
+				owners[projectName] = append(owners[projectName], usedPorts...)
 			}
 
 			tx, err := database.GetDB().Begin()
@@ -655,7 +653,10 @@ func deployApp(c *gin.Context) {
 		}
 
 		finish("success", gin.H{"app_id": app.ID, "project": projectName, "verification": verification}, "")
-	}(taskID, id, req, seq, ctx)
+	}) {
+		rejectClosingTask(c)
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "部署任务已提交",
@@ -734,7 +735,7 @@ func getAppStatus(c *gin.Context) {
 	}
 	defer cli.Close()
 
-	containers, err := cli.ContainerList(context.Background(), types.ContainerListOptions{
+	containers, err := cli.ContainerList(c.Request.Context(), types.ContainerListOptions{
 		All: true,
 		Filters: filters.NewArgs(filters.KeyValuePair{
 			Key:   "label",
@@ -762,48 +763,4 @@ func getAppStatus(c *gin.Context) {
 		"deployed": total > 0,
 		"healthy":  total > 0 && running == total,
 	})
-}
-
-func injectEnvToYaml(content string, env map[string]string) (string, error) {
-	var data map[string]interface{}
-	if err := yaml.Unmarshal([]byte(content), &data); err != nil {
-		return "", err
-	}
-	services, ok := data["services"].(map[string]interface{})
-	if !ok {
-		return "", fmt.Errorf("no services found or invalid format")
-	}
-
-	for _, service := range services {
-		svcMap, ok := service.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		envData, hasEnv := svcMap["environment"]
-		if !hasEnv {
-			newEnv := make(map[string]string)
-			for k, v := range env {
-				newEnv[k] = v
-			}
-			svcMap["environment"] = newEnv
-			continue
-		}
-		switch e := envData.(type) {
-		case map[string]interface{}:
-			for k, v := range env {
-				e[k] = v
-			}
-		case []interface{}:
-			for k, v := range env {
-				e = append(e, fmt.Sprintf("%s=%s", k, v))
-			}
-			svcMap["environment"] = e
-		}
-	}
-
-	out, err := marshalComposeYAMLOrdered(data)
-	if err != nil {
-		return "", err
-	}
-	return out, nil
 }

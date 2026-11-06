@@ -7,7 +7,7 @@ services:
       context: .
       dockerfile: Dockerfile.community
       args:
-        CLIENT_VERSION: v0.9.8 # x-release-please-version
+        CLIENT_VERSION: v0.9.9 # x-release-please-version
     container_name: tradis-community
     restart: unless-stopped
     network_mode: host
@@ -22,6 +22,9 @@ services:
       APPSTORE_CDN_URL: ${APPSTORE_CDN_URL:-https://github.com/coracoo/tradis_templates}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
       CLOUDFLARE_SPEED_TEST: ${CLOUDFLARE_SPEED_TEST:-false}
+      TRADIS_STORAGE_PROBE_IMAGE: ${TRADIS_STORAGE_PROBE_IMAGE:-}
+      TRADIS_STORAGE_PROBE_UID: ${TRADIS_STORAGE_PROBE_UID:-1000}
+      TRADIS_STORAGE_PROBE_GID: ${TRADIS_STORAGE_PROBE_GID:-1000}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

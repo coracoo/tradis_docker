@@ -9,7 +9,7 @@
         <!-- Header -->
         <div class="panel-header">
           <div class="header-left">
-            <span class="header-title">Notifications</span>
+            <span class="header-title">通知</span>
             <span v-if="unreadCount > 0" class="header-badge">{{ unreadBadgeText }}</span>
           </div>
           <div class="header-actions">
@@ -18,7 +18,7 @@
               class="header-btn danger"
               @click="clearAll"
             >
-              Clear
+              清空
             </button>
             <button class="header-close" @click="close">
               <DynamicIcon name="x" :size="14" />
@@ -28,25 +28,12 @@
 
         <!-- Content -->
         <div class="panel-body">
-          <div v-if="notifications.length > 0" class="category-filter" role="tablist" aria-label="通知分类">
-            <button
-              v-for="option in categoryOptions"
-              :key="option.value"
-              class="category-filter-btn"
-              :class="{ active: selectedCategory === option.value }"
-              type="button"
-              role="tab"
-              :aria-selected="selectedCategory === option.value"
-              @click="selectedCategory = option.value"
-            >
-              {{ option.label }}
-            </button>
-          </div>
+          <SegmentedTabs v-if="notifications.length > 0" v-model="selectedCategory" class="category-filter" :options="categoryOptions" aria-label="通知分类" />
 
           <!-- Empty -->
           <div v-if="visibleNotifications.length === 0 && !loading" class="empty-state">
             <DynamicIcon name="bell" :size="20" />
-            <span>{{ notifications.length === 0 ? 'No notifications' : '当前分类暂无通知' }}</span>
+            <span>{{ notifications.length === 0 ? '暂无通知' : '当前分类暂无通知' }}</span>
           </div>
 
           <!-- List -->
@@ -60,7 +47,7 @@
               <!-- Row 1: Status + Date -->
               <div class="item-row">
                 <div class="item-status" :class="item.type">
-                  <span class="status-dot"></span>
+                  <StatusIndicator :status="item.type" :tone="item.type === 'system' ? 'neutral' : ''" />
                   <span class="status-label">{{ getStatusLabel(item.type) }}</span>
                   <span class="category-badge">{{ getCategoryLabel(item.category) }}</span>
                 </div>
@@ -96,9 +83,9 @@
             <!-- Load more -->
             <div v-if="hasMore" class="load-more">
               <button v-if="!loading" class="load-btn" @click="loadMore">
-                Load more
+                加载更多
               </button>
-              <span v-else class="loading-text">Loading...</span>
+              <span v-else class="loading-text">加载中...</span>
             </div>
           </div>
         </div>
@@ -111,6 +98,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import DynamicIcon from '../ui/DynamicIcon.vue'
+import StatusIndicator from '../ui/StatusIndicator.vue'
+import SegmentedTabs from '../ui/SegmentedTabs.vue'
 import * as systemApi from '@/api/system.js'
 import { formatTime as formatDateTime } from '@/utils/format.js'
 import { copyToClipboard } from '@/utils/helpers.js'
@@ -142,6 +131,7 @@ const categoryOptions = [
   { value: 'navigation_task', label: '导航' },
   { value: 'volume_backup_task', label: '卷备份' },
   { value: 'app_protection_task', label: '应用保护' },
+  ...(__TRADIS_EDITION__ === 'full' ? [{ value: 'nas_butler_task', label: 'NAS 管家' }] : []),
   { value: 'system', label: '系统' }
 ]
 const visibleNotifications = computed(() => {
@@ -150,7 +140,7 @@ const visibleNotifications = computed(() => {
 })
 
 function getStatusLabel(type) {
-  const labels = { success: 'Success', error: 'Error', warning: 'Warning', info: 'Info', system: 'System' }
+  const labels = { success: '成功', error: '错误', warning: '警告', info: '信息', system: '系统' }
   return labels[type] || type
 }
 
@@ -166,6 +156,7 @@ function normalizeNotificationCategory(category) {
 
 function inferNotificationCategory(message = '') {
   const text = String(message || '')
+  if (__TRADIS_EDITION__ === 'full' && text.startsWith('NAS 管家：')) return 'nas_butler_task'
   if (text.includes('应用部署') || (text.includes('Compose 项目') && /部署|构建|更新|启动|停止|重启/.test(text))) {
     return 'deploy_task'
   }
@@ -179,7 +170,8 @@ function inferNotificationCategory(message = '') {
 }
 
 function normalizeNotification(item) {
-  const category = normalizeNotificationCategory(item?.category) || inferNotificationCategory(item?.message)
+  const savedCategory = normalizeNotificationCategory(item?.category)
+  const category = savedCategory && savedCategory !== 'system' ? savedCategory : inferNotificationCategory(item?.message)
   return { ...item, category }
 }
 
@@ -276,9 +268,9 @@ async function markAllRead() {
 async function clearAll() {
   const confirmed = await uiStore.confirm({
     type: 'danger',
-    title: 'Clear notifications',
-    message: 'Clear all notifications?',
-    confirmText: 'Clear'
+    title: '清空通知',
+    message: '确定清空全部通知吗？',
+    confirmText: '清空'
   })
   if (!confirmed) return
   try {
@@ -426,7 +418,7 @@ onUnmounted(() => {
 }
 
 .header-title {
-  font-size: 13px;
+  font-size: var(--text-section-size);
   font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -439,11 +431,11 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
-  border: 1px solid var(--color-primary-200);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+  border: 1px solid transparent;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -456,13 +448,14 @@ onUnmounted(() => {
 }
 
 .header-btn {
+  min-height: var(--control-height-sm);
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: var(--text-body-size);
   font-weight: 500;
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -478,7 +471,7 @@ onUnmounted(() => {
 }
 
 .header-btn.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
   border-color: var(--color-danger-200);
 }
 
@@ -488,8 +481,8 @@ onUnmounted(() => {
 }
 
 .header-close {
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -515,34 +508,7 @@ onUnmounted(() => {
 
 .category-filter {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 2px 8px;
-}
-
-.category-filter-btn {
-  flex: 1 0 auto;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
-}
-
-.category-filter-btn:hover {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-.category-filter-btn.active {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-50);
-  color: var(--color-primary-700);
+  margin-bottom: 8px;
 }
 
 /* Empty */
@@ -583,23 +549,20 @@ onUnmounted(() => {
 .notification-item:hover {
   border-color: var(--border-default);
   background: var(--bg-secondary);
-  transform: translateX(2px);
 }
 
-/* P2: 通知项 active 态 */
 .notification-item:active {
-  transform: scale(0.99);
-  background: var(--border-subtle);
+  background: var(--bg-hover);
   transition-duration: var(--motion-duration-micro);
 }
 
 .notification-item.unread {
-  background: var(--color-primary-50);
-  border-color: var(--color-primary-200);
+  background: var(--bg-secondary);
+  border-color: var(--border-default);
 }
 
 .notification-item.unread:hover {
-  border-color: var(--color-primary-300);
+  border-color: var(--border-strong);
 }
 
 /* Row 1: Status + Date */
@@ -617,41 +580,30 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-}
-
 .status-label {
-  font-size: 10px;
+  font-size: var(--text-meta-size);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
 
-.item-status.success .status-dot { background: var(--color-success-500); }
-.item-status.success .status-label { color: var(--color-success-600); }
+.item-status.success .status-label { color: var(--status-success-fg); }
 
-.item-status.error .status-dot { background: var(--color-danger-500); }
-.item-status.error .status-label { color: var(--color-danger-600); }
+.item-status.error .status-label { color: var(--status-danger-fg); }
 
-.item-status.warning .status-dot { background: var(--color-warning-500); }
-.item-status.warning .status-label { color: var(--color-warning-600); }
+.item-status.warning .status-label { color: var(--status-warning-fg); }
 
-.item-status.info .status-dot { background: var(--color-primary-500); }
-.item-status.info .status-label { color: var(--color-primary-600); }
+.item-status.info .status-label { color: var(--status-info-fg); }
 
-.item-status.system .status-dot { background: var(--color-secondary-500); }
-.item-status.system .status-label { color: var(--color-secondary-600); }
+.item-status.system .status-label { color: var(--status-neutral-fg); }
 
 .category-badge {
-  max-width: 58px;
+  max-width: 84px;
   padding: 2px 6px;
   border-radius: 999px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--text-meta-size);
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
@@ -659,7 +611,7 @@ onUnmounted(() => {
 }
 
 .item-date {
-  font-size: 10px;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   font-family: 'JetBrains Mono', monospace;
 }
@@ -679,7 +631,7 @@ onUnmounted(() => {
 }
 
 .item-content:hover .item-title {
-  color: var(--color-primary-600);
+  color: var(--text-primary);
 }
 
 .item-main {
@@ -691,7 +643,7 @@ onUnmounted(() => {
 }
 
 .item-title {
-  font-size: 12px;
+  font-size: var(--text-body-size);
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.4;
@@ -702,8 +654,8 @@ onUnmounted(() => {
 }
 
 .item-detail {
-  font-size: 12px;
-  color: var(--text-primary);
+  font-size: var(--text-message-size);
+  color: var(--text-message-color);
   line-height: 1.4;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -732,9 +684,9 @@ onUnmounted(() => {
 .item-link:hover,
 .item-link:focus-visible {
   outline: none;
-  border-color: var(--color-primary-300);
-  color: var(--color-primary-700);
-  background: var(--color-primary-50);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 /* Load more */
@@ -744,8 +696,9 @@ onUnmounted(() => {
 }
 
 .load-btn {
+  min-height: var(--control-height-sm);
   padding: 6px 16px;
-  font-size: 11px;
+  font-size: var(--text-body-size);
   font-weight: 500;
   color: var(--text-secondary);
   background: transparent;
@@ -761,7 +714,7 @@ onUnmounted(() => {
 }
 
 .loading-text {
-  font-size: 11px;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
 }
 

@@ -23,9 +23,11 @@ var newLocalComposeServiceRuntime = func() deployment.ComposeRuntime {
 	return localComposeServiceRuntime{}
 }
 
-func (localComposeServiceRuntime) ValidateConfig(ctx context.Context, projectDir, _ string, env []string) error {
+func (localComposeServiceRuntime) ValidateConfig(ctx context.Context, projectDir, composePath string, env []string) error {
 	commandEnv := append([]string{"COMPOSE_PROGRESS=plain", "COMPOSE_NO_COLOR=1"}, env...)
-	output, err := runDockerCombinedOutput(ctx, projectDir, commandEnv, []string{"compose", "config", "--quiet"})
+	args := append([]string{"compose"}, deployment.ComposeOverrideArguments(composePath, env)...)
+	args = append(args, "config", "--quiet")
+	output, err := runDockerCombinedOutput(ctx, projectDir, commandEnv, args)
 	if err == nil {
 		return nil
 	}
@@ -38,7 +40,21 @@ func (localComposeServiceRuntime) ValidateConfig(ctx context.Context, projectDir
 
 func (localComposeServiceRuntime) Run(ctx context.Context, projectDir string, env []string, arguments []string, onLine func(string)) error {
 	commandEnv := append([]string{"COMPOSE_PROGRESS=plain", "COMPOSE_NO_COLOR=1"}, env...)
-	return runCommandStreamLinesWithComposeSource(ctx, projectDir, commandEnv, arguments, filepath.Join(projectDir, "docker-compose.yml"), onLine)
+	composePath := filepath.Join(projectDir, "docker-compose.yml")
+	args := append([]string{"compose"}, deployment.ComposeOverrideArguments(composePath, env)...)
+	args = append(args, arguments[1:]...)
+	if deployment.ComposeCommandReturnsJSON(arguments) {
+		cmd, cleanup, err := newDockerCommandWithComposeSource(ctx, projectDir, commandEnv, args, composePath)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		if err := composeCommandFailure(ctx, nil); err != nil {
+			return err
+		}
+		return composeCommandFailure(ctx, deployment.RunComposeJSONCommand(cmd, onLine))
+	}
+	return runCommandStreamLinesWithComposeSource(ctx, projectDir, commandEnv, args, composePath, onLine)
 }
 
 func (localComposeServiceRuntime) Verify(ctx context.Context, projectName string) (deployment.VerificationResult, error) {
@@ -148,7 +164,12 @@ func runLocalComposeDeploymentWithService(ctx context.Context, taskID, taskType,
 			Replace:   options.Replace,
 		},
 	}
-	unlock := lockComposeProjectMutation(projectName)
+	ctx, unlock, lockErr := withComposeProjectMutation(ctx, projectName)
+	if lockErr != nil {
+		_ = database.UpsertTask(taskID, taskType, "running")
+		_ = sink.Finish("canceled", nil, "部署已取消")
+		return true
+	}
 	defer unlock()
 	if err := service.Execute(ctx, taskID, candidate, sink); err != nil && !sink.finished {
 		var persistence *deployment.TerminalPersistenceError

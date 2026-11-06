@@ -367,6 +367,10 @@ func removeNetwork(c *gin.Context) {
 }
 
 func enableDefaultBridgeIPv6(c *gin.Context) {
+	enableDefaultBridgeIPv6WithDaemonWriter(c, docker.UpdateDaemonConfig)
+}
+
+func enableDefaultBridgeIPv6WithDaemonWriter(c *gin.Context, updateDaemon func(*docker.DaemonConfig) error) {
 	var req struct {
 		FixedCIDRv6 string `json:"fixedCIDRv6"`
 	}
@@ -375,7 +379,10 @@ func enableDefaultBridgeIPv6(c *gin.Context) {
 		IPv6:        true,
 		FixedCIDRv6: req.FixedCIDRv6,
 	}
-	if err := docker.UpdateDaemonConfig(cfg); err != nil {
+	if err := updateDaemon(cfg); err != nil {
+		if respondDaemonConfigWriteError(c, err) {
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "更新 Docker 配置失败", err)
 		return
 	}

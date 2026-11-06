@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+const (
+	// MaxHealthcheckVerificationWindow bounds slow first-run image initialization.
+	MaxHealthcheckVerificationWindow = 15 * time.Minute
+	// MaxVerificationAttempts also bounds callers that use short polling intervals.
+	MaxVerificationAttempts = 900
+)
+
 type PublishedPort struct {
 	HostIP   string `json:"hostIp,omitempty"`
 	HostPort int    `json:"hostPort"`
@@ -117,8 +124,8 @@ func VerifyDeployment(
 	if request.Attempts <= 0 {
 		request.Attempts = 1
 	}
-	if request.Attempts > 300 {
-		request.Attempts = 300
+	if request.Attempts > MaxVerificationAttempts {
+		request.Attempts = MaxVerificationAttempts
 	}
 	if request.Interval < 0 {
 		request.Interval = 0
@@ -234,8 +241,8 @@ func verificationAttemptLimitFromObservations(current int, interval time.Duratio
 		return current
 	}
 	required := int((longest+interval-1)/interval) + 1
-	if required > 300 {
-		required = 300
+	if required > MaxVerificationAttempts {
+		required = MaxVerificationAttempts
 	}
 	if required > current {
 		return required
@@ -264,13 +271,15 @@ func containerHealthcheckWindow(config *ContainerHealthcheck) time.Duration {
 	if window < 2*time.Minute {
 		window = 2 * time.Minute
 	}
-	if window > 5*time.Minute {
-		window = 5 * time.Minute
+	if window > MaxHealthcheckVerificationWindow {
+		window = MaxHealthcheckVerificationWindow
 	}
 	return window
 }
 
 func verificationHasTerminalIssue(issues []VerificationIssue) bool {
+	unexpectedCompletion := false
+	pending := false
 	for _, issue := range issues {
 		switch issue.Code {
 		case "container_unhealthy",
@@ -279,14 +288,23 @@ func verificationHasTerminalIssue(issues []VerificationIssue) bool {
 			"container_health_unknown":
 			return true
 		case "container_not_running":
-			// 仅 exited 视为终态；created/restarting/paused 等瞬时态可能自行恢复，
-			// 必须继续轮询到尝试上限，否则初始化期容器会在第一轮就被判失败。
-			if state, ok := issue.Details["state"].(string); ok {
-				return state == "exited"
+			if state, _ := issue.Details["state"].(string); state == "exited" {
+				if reason, _ := issue.Details["reasonCode"].(string); reason == "unexpected_service_completion" {
+					unexpectedCompletion = true
+					continue
+				}
+				return true
 			}
+			// created/restarting/paused can recover. Scan the remaining issues
+			// before deciding, so container order cannot hide a terminal failure.
+			pending = true
+		default:
+			pending = true
 		}
 	}
-	return false
+	// An undeclared Exit 0 is still a failure, but must not truncate the
+	// startup window for services that are still initializing or restarting.
+	return unexpectedCompletion && !pending
 }
 
 func evaluateDeploymentObservations(

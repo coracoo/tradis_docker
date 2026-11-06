@@ -8,19 +8,23 @@ import (
 
 // TimeoutConfig 定义不同操作的超时时间
 type TimeoutConfig struct {
-	Short   time.Duration // 快速操作 (List等)
-	Medium  time.Duration // 一般操作 (Inspect等)
-	Long    time.Duration // 耗时操作 (Pull, Build等)
-	Stream  time.Duration // 流式操作 (Logs, Stats等)
-	Cleanup time.Duration // Docker 磁盘评估
+	Short       time.Duration // 快速操作 (List等)
+	Medium      time.Duration // 一般操作 (Inspect等)
+	Long        time.Duration // 耗时操作 (Pull, Build等)
+	Stream      time.Duration // 流式操作 (Logs, Stats等)
+	Cleanup     time.Duration // Docker 磁盘评估
+	Inventory   time.Duration // 后台资源清单，与 HTTP 等待和容量采样分开
+	VolumeUsage time.Duration // 后台卷容量遍历，不阻塞列表与清理资格核验
 }
 
 var defaultTimeouts = TimeoutConfig{
-	Short:   5 * time.Second,
-	Medium:  10 * time.Second,
-	Long:    5 * time.Minute,
-	Stream:  30 * time.Second, // 流式操作的初始连接超时
-	Cleanup: 90 * time.Second,
+	Short:       5 * time.Second,
+	Medium:      10 * time.Second,
+	Long:        5 * time.Minute,
+	Stream:      30 * time.Second, // 流式操作的初始连接超时
+	Cleanup:     90 * time.Second,
+	Inventory:   30 * time.Second,
+	VolumeUsage: time.Minute,
 }
 
 // GetTimeoutConfig 获取超时配置
@@ -43,6 +47,12 @@ func GetTimeoutConfig() TimeoutConfig {
 	}
 	if v := getDurationEnv("DOCKER_TIMEOUT_CLEANUP"); v > 0 {
 		cfg.Cleanup = v
+	}
+	if v := getDurationEnv("DOCKER_TIMEOUT_INVENTORY"); v > 0 {
+		cfg.Inventory = v
+	}
+	if v := getDurationEnv("DOCKER_TIMEOUT_VOLUME_USAGE"); v > 0 {
+		cfg.VolumeUsage = v
 	}
 
 	return cfg

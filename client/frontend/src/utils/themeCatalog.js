@@ -1,0 +1,27 @@
+// Public, Community-shared. Curated colors from the supplied 33-palette study.
+// Keep existing IDs: browser preferences must survive a palette refresh.
+export const themeCatalog = [
+  { id: 'forest', name: 'Bottega 青林', source: 'Bottega Green', color: '#3f7e5a', accent: '#1f4d2d', surface: '#e8e2d2' },
+  { id: 'ocean', name: '深海青蓝', source: 'Ocean Deep', color: '#2d8a9e', accent: '#1a4a6e', surface: '#0c2340' },
+  { id: 'violet', name: '雾粉鸢尾', source: 'Blush & Lavender', color: '#9b72cf', accent: '#e8c5d0', surface: '#f8e8ee' },
+  { id: 'amber', name: 'Crown 翠金', source: 'Crown Green', color: '#006039', accent: '#a37e2c', surface: '#f5f0e1' },
+  { id: 'periwinkle', name: '北境峡湾', source: 'Nordic Fjord', color: '#3e5c76', accent: '#748cab', surface: '#f0ebd8' },
+  { id: 'magenta', name: '莓果珊瑚', source: 'Electric Coral', color: '#c44569', accent: '#574b90', surface: '#ee5a70' },
+  { id: 'marsala', name: 'Cartier 绯红', source: 'Cartier Red', color: '#a42227', accent: '#fed6b8', surface: '#ffffff' },
+  { id: 'mocha', name: '麦田暖沙', source: 'Warm Sand', color: '#8b7355', accent: '#c9b99a', surface: '#faf8f5' },
+  { id: 'orchid', name: '玫瑰豆沙', source: 'Dusty Rose', color: '#8a5a56', accent: '#d9a7a0', surface: '#f8f1ed' },
+  { id: 'ultraviolet', name: '紫夜微光', source: 'Ultra Violet', color: '#5f4b8b', accent: '#9d8dc2', surface: '#f1ecf7' },
+  { id: 'tangerine', name: '杏桃暖霞', source: 'Gradient Peach', color: '#fd6585', accent: '#ffb199', surface: '#ffffff' },
+  { id: 'bubblegum', name: '糖霜薄荷', source: 'Bubblegum', color: '#ff77a8', accent: '#a0e7e5', surface: '#ffffff' },
+  { id: 'charged', name: '那不勒斯黄', source: 'Naples Yellow', color: '#f8c91c', accent: '#fde39e', surface: '#ffffff' },
+  { id: 'seafoam', name: '海盐青雾', source: 'Seafoam', color: '#5fb8ac', accent: '#2a5c5c', surface: '#e0f5f1' },
+  { id: 'sage', name: '鼠尾草奶油', source: 'Sage & Cream', color: '#7d9b76', accent: '#a8c0a0', surface: '#f5f0e8' },
+  { id: 'arctic', name: '冰川晴蓝', source: 'Arctic Frost', color: '#6ba3c8', accent: '#2e6b8a', surface: '#e8f0f8' },
+  { id: 'tiffany', name: 'Tiffany 绿松石', source: 'Tiffany & Co', color: '#0abab5', accent: '#80d8cf', surface: '#e8f7f5' },
+  { id: 'lamer', name: 'La Mer 海绿', source: 'La Mer Green', color: '#006540', accent: '#efe0cc', surface: '#ffffff' },
+  { id: 'supabase', name: 'Supabase 新绿', source: 'Supabase Green', color: '#3ecf8e', accent: '#2a2a2a', surface: '#ededed' },
+  { id: 'gucci', name: 'Gucci 森绿绛红', source: 'Gucci Jacquard', color: '#0f4c3a', accent: '#7a1a1a', surface: '#f5f0e1' },
+  { id: 'noir', name: 'YSL 墨金', source: 'YSL Noir', color: '#d4af37', accent: '#7a1a1a', surface: '#000000' },
+  { id: 'mono', name: 'Chanel 黑白', source: 'Chanel Mono', color: '#1a1a1a', accent: '#000000', surface: '#f5f0e1' },
+  { id: 'tech', name: '科技石蓝', source: 'Tech Blue Slate', color: '#38bdf8', accent: '#334155', surface: '#e2e8f0' },
+]

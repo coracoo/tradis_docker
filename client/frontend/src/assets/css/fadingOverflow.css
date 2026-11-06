@@ -1,0 +1,26 @@
+/* Public / Community shared. Explicit managed attributes override legacy truncation. */
+:root [data-fading-scroll-axis][data-fading-scroll-axis][data-fading-scroll-axis] {
+  text-overflow: clip;
+  scrollbar-width: none;
+  overscroll-behavior: auto;
+  -webkit-line-clamp: unset;
+}
+[data-fading-scroll-axis]::-webkit-scrollbar { display: none; }
+:root [data-fading-scroll-axis="x"][data-fading-scroll-axis][data-fading-scroll-axis] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+:root [data-fading-scroll-axis="y"][data-fading-scroll-axis][data-fading-scroll-axis] {
+  display: block;
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: var(--fading-auto-height, var(--fading-text-height, 4.5em));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-fading-scroll-axis="x"][data-fading-scroll-end] { mask-image: linear-gradient(to right, black calc(100% - 1.5em), transparent); }
+[data-fading-scroll-axis="x"][data-fading-scroll-start] { mask-image: linear-gradient(to right, transparent, black 1.5em); }
+[data-fading-scroll-axis="x"][data-fading-scroll-start][data-fading-scroll-end] { mask-image: linear-gradient(to right, transparent, black 1.5em, black calc(100% - 1.5em), transparent); }
+[data-fading-scroll-axis="y"][data-fading-scroll-end] { mask-image: linear-gradient(to bottom, black calc(100% - 1.2em), transparent); }
+[data-fading-scroll-axis="y"][data-fading-scroll-start] { mask-image: linear-gradient(to bottom, transparent, black 1.2em); }
+[data-fading-scroll-axis="y"][data-fading-scroll-start][data-fading-scroll-end] { mask-image: linear-gradient(to bottom, transparent, black 1.2em, black calc(100% - 1.2em), transparent); }

@@ -120,9 +120,9 @@ const descriptionId = `${overlayId}-description`
 }
 
 .modal-panel {
-  background: var(--bg-elevated);
+  background: var(--modal-surface, var(--bg-elevated));
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
   box-shadow: var(--shadow-xl);
   max-height: 90vh;
   display: flex;
@@ -131,9 +131,13 @@ const descriptionId = `${overlayId}-description`
   outline: none;
   color: var(--text-primary);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
+  font-size: var(--text-body-size);
+  line-height: 1.5;
 }
 
 .modal-header {
+  flex-shrink: 0;
+  background: var(--modal-header-surface, var(--section-surface));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -144,7 +148,7 @@ const descriptionId = `${overlayId}-description`
 }
 
 .modal-title {
-  font-size: 1rem;
+  font-size: var(--text-dialog-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -156,7 +160,7 @@ const descriptionId = `${overlayId}-description`
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-secondary);
@@ -166,9 +170,9 @@ const descriptionId = `${overlayId}-description`
 }
 
 .modal-close:hover {
-  background: var(--color-danger-100);
-  border-color: var(--color-danger-200);
-  color: var(--color-danger-600);
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
 }
 
 .modal-close:focus-visible,
@@ -179,11 +183,14 @@ const descriptionId = `${overlayId}-description`
 
 .modal-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px;
 }
 
 .modal-footer {
+  flex-shrink: 0;
+  background: var(--detail-surface);
   display: flex;
   justify-content: flex-end;
   gap: 12px;
@@ -191,16 +198,17 @@ const descriptionId = `${overlayId}-description`
   padding: 12px 20px;
   border-top: 1px solid var(--border-subtle);
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .modal-footer :deep(button) {
-  min-height: 38px;
-  padding: 0 16px;
+  min-height: var(--control-height);
+  padding: 8px 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   font: inherit;
   font-size: 0.875rem;
   font-weight: 500;

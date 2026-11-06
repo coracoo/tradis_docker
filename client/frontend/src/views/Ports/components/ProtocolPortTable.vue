@@ -32,7 +32,7 @@
       </template>
 
       <template #cell-source="{ row }">
-        <span class="source-badge" :class="`source-${String(row.type || 'unknown').toLowerCase()}`">
+        <span :data-resource-badge="`source-${String(row.type || 'unknown').toLowerCase()}`">
           {{ row.type || 'Unknown' }}
         </span>
       </template>
@@ -53,24 +53,39 @@
           placeholder="添加备注..."
           :aria-label="`${protocolLabel} ${formatPortRange(row)} 端口备注`"
           @click.stop
+          @pointerdown.stop
+          @focus="noteBeforeEdit = row.note || ''"
+          @keydown.stop
           @input="$emit('update-note', row, protocol, $event.target.value)"
-          @blur="$emit('save-note', row, protocol)"
+          @blur="saveNote(row)"
           @keydown.enter="$event.currentTarget.blur()"
+          @keydown.esc.prevent="cancelNote(row, $event)"
         />
       </template>
 
       <template #cell-action="{ row }">
-        <div class="port-action-buttons">
+        <ResourceRowActions class="port-action-buttons" :collapse="false">
           <button
             v-ripple
             type="button"
             class="port-action-btn copy-port-btn"
             title="复制访问地址"
+            data-resource-action="copy"
             :aria-label="`复制 ${formatPortRange(row)} 的访问地址`"
             @click.stop="$emit('copy-port', row, protocol)"
           >
             <DynamicIcon name="copy" :size="14" />
           </button>
+          <a
+            v-if="portUrl(row)"
+            class="port-action-btn copy-port-btn"
+            :href="portUrl(row)"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="打开访问地址"
+            :aria-label="`打开 ${formatPortRange(row)} 的访问地址`"
+            @click.stop
+          ><DynamicIcon name="external-link" :size="14" /></a>
           <button
             v-if="isReservedPort(row)"
             v-ripple
@@ -78,11 +93,12 @@
             class="port-action-btn release-port-btn"
             :disabled="isReleasing(row)"
             title="释放预留端口"
+            data-resource-action="remove"
             @click.stop="$emit('release', row, protocol)"
           >
             <DynamicIcon :name="isReleasing(row) ? 'loader-2' : 'trash-2'" :size="14" />
           </button>
-        </div>
+        </ResourceRowActions>
       </template>
 
       <template #empty>
@@ -103,6 +119,8 @@ import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
+import { buildPortUrl } from '@/views/Containers/utils/portLinks.js'
 
 const props = defineProps({
   protocol: {
@@ -138,6 +156,21 @@ const props = defineProps({
 
 const emit = defineEmits(['update-note', 'save-note', 'copy-port', 'release', 'load-more'])
 const requestingMore = ref(false)
+let noteBeforeEdit = ''
+let cancellingNote = false
+
+function saveNote(row) {
+  if (!cancellingNote) emit('save-note', row, props.protocol)
+  cancellingNote = false
+}
+
+function cancelNote(row, event) {
+  cancellingNote = true
+  emit('update-note', row, props.protocol, noteBeforeEdit)
+  event.currentTarget.value = noteBeforeEdit
+  event.currentTarget.blur()
+  cancellingNote = false
+}
 
 const protocolLabel = computed(() => props.protocol.toUpperCase())
 const protocolDescription = computed(() => (
@@ -149,9 +182,15 @@ const columns = [
   { key: 'source', label: '来源', width: 68, minWidth: 60 },
   { key: 'status', label: '状态', width: 72, minWidth: 68 },
   { key: 'service', label: '服务 / 进程', width: 90, minWidth: 76, flex: true },
-  { key: 'note', label: '备注', width: 72, minWidth: 64 },
-  { key: 'action', label: '操作', width: 64, minWidth: 60 }
+  { key: 'note', label: '备注', width: 100, minWidth: 64 },
+  { key: 'action', label: '操作', width: 84, minWidth: 70 }
 ]
+
+function portUrl(port) {
+  if (isReservedPort(port)) return ''
+  if (port.end_port && port.end_port !== port.port) return ''
+  return buildPortUrl(port.port, props.protocol)
+}
 
 watch(
   () => [props.loading, props.ports.length],
@@ -217,18 +256,10 @@ function handleScroll(event) {
   align-items: center;
   justify-content: space-between;
   flex: 0 0 auto;
-  min-height: 54px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--resource-line, var(--border-subtle));
-  background: var(--resource-surface, var(--bg-elevated));
-}
-
-.protocol-panel-header.tcp {
-  box-shadow: inset 4px 0 0 var(--color-info-500);
-}
-
-.protocol-panel-header.udp {
-  box-shadow: inset 4px 0 0 var(--color-warning-500);
+  min-height: var(--resource-toolbar-height, 68px);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--section-border);
+  background: var(--section-surface);
 }
 
 .protocol-heading {
@@ -245,41 +276,39 @@ function handleScroll(event) {
 }
 
 .protocol-heading strong {
-  color: var(--resource-ink, var(--text-primary, #0f172a));
-  font-size: 0.8125rem;
-  font-weight: 800;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1.1;
 }
 
 .protocol-heading small,
 .protocol-count {
   color: var(--text-secondary, #64748b);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .protocol-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 46px;
-  height: 26px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.6875rem;
-  font-weight: 700;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .tcp .protocol-mark {
-  border-color: var(--color-info-300);
   background: var(--color-info-100);
-  color: var(--color-info-700);
+  color: var(--status-info-fg);
 }
 
 .udp .protocol-mark {
-  border-color: var(--color-warning-300);
   background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 .protocol-count {
@@ -301,9 +330,8 @@ function handleScroll(event) {
   min-height: 0;
 }
 
-.protocol-port-table :deep(.resource-table__row),
-.protocol-port-table :deep(.resource-table__cell) {
-  min-height: 58px;
+.protocol-port-table :deep(.resource-table__row) {
+  min-height: var(--resource-table-row-height, 65px);
 }
 
 .port-identity {
@@ -320,43 +348,6 @@ function handleScroll(event) {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.source-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  min-height: 24px;
-  padding: 0 7px;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary, #64748b);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  text-transform: capitalize;
-  white-space: nowrap;
-}
-
-.source-badge.source-host {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
-}
-
-.source-badge.source-container {
-  border-color: var(--color-success-300);
-  background: var(--color-success-100);
-  color: var(--color-success-700);
-}
-
-.source-badge.source-reserved {
-  border-color: var(--color-warning-300);
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
 }
 
 .port-service {
@@ -424,27 +415,27 @@ function handleScroll(event) {
 }
 
 .copy-port-btn {
-  border: 1px solid var(--color-primary-200);
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
 }
 
 .copy-port-btn:hover {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-200);
-  color: var(--color-primary-700);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .release-port-btn {
-  border: 1px solid var(--color-danger-200);
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--status-danger-fg);
 }
 
 .release-port-btn:hover:not(:disabled) {
-  border-color: var(--color-danger-300);
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
+  border-color: var(--color-danger-200);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
 .release-port-btn:disabled {

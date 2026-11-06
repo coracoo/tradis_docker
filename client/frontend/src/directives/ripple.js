@@ -4,6 +4,24 @@
  * 可配置颜色：<button v-ripple="'rgba(255,255,255,0.3)'">
  */
 
+const pendingSurfaces = new Set()
+let surfaceFrame = 0
+
+function prepareSurfaces() {
+  surfaceFrame = 0
+  // Many table buttons mount together. Read every style before changing any
+  // surface so one row cannot force another row's layout during mounting.
+  const surfaces = [...pendingSurfaces].map(el => {
+    const style = getComputedStyle(el)
+    return { el, position: style.position, overflow: style.overflow }
+  })
+  pendingSurfaces.clear()
+  for (const { el, position, overflow } of surfaces) {
+    if (position === 'static') el.style.position = 'relative'
+    if (overflow === 'visible') el.style.overflow = 'hidden'
+  }
+}
+
 function createRipple(event, el, color) {
   const rect = el.getBoundingClientRect()
   const size = Math.max(rect.width, rect.height)
@@ -56,12 +74,8 @@ function addKeydownRipple(el, color) {
 
 export const vRipple = {
   mounted(el, binding) {
-    if (getComputedStyle(el).position === 'static') {
-      el.style.position = 'relative'
-    }
-    if (getComputedStyle(el).overflow === 'visible') {
-      el.style.overflow = 'hidden'
-    }
+    pendingSurfaces.add(el)
+    if (!surfaceFrame) surfaceFrame = requestAnimationFrame(prepareSurfaces)
 
     const color = typeof binding.value === 'string' ? binding.value : ''
     const handler = (e) => {
@@ -79,6 +93,11 @@ export const vRipple = {
     }
   },
   unmounted(el) {
+    pendingSurfaces.delete(el)
+    if (!pendingSurfaces.size && surfaceFrame) {
+      cancelAnimationFrame(surfaceFrame)
+      surfaceFrame = 0
+    }
     if (el._rippleHandler) {
       el.removeEventListener('click', el._rippleHandler)
       delete el._rippleHandler

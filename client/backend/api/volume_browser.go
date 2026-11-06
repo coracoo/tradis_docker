@@ -5,11 +5,12 @@ import (
 	"crypto/rand"
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/docker"
+	"dockerpanel/backend/pkg/settings"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
@@ -18,28 +19,36 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/go-connections/nat"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	volumeBrowseImage = "filebrowser/filebrowser:v2.59.0"
-	volumeBrowseTTL   = 2 * time.Minute
+	volumeBrowseImage          = "filebrowser/filebrowser:v2.59.0"
+	volumeBrowseTTL            = 2 * time.Minute
+	volumeBrowseStartTimeout   = 30 * time.Second
+	volumeBrowseCleanupTimeout = 5 * time.Second
 )
 
 type volumeBrowseSession struct {
-	ID          string
-	VolumeName  string
-	ContainerID string
-	TargetHost  string
-	ReadOnly    bool
-	LastSeen    time.Time
+	ID              string
+	VolumeName      string
+	ContainerID     string
+	TargetHost      string
+	Provider        string
+	HelperKey       string
+	HelperSessionID string
+	ImageID         string
+	ReadOnly        bool
+	LastSeen        time.Time
+	Requests        int
 }
 
 var (
 	volumeBrowseMu       sync.Mutex
 	volumeBrowseSessions = map[string]*volumeBrowseSession{}
+	volumeBrowseStarting = map[string]struct{}{}
+	volumeBrowseStarts   = make(chan struct{}, 2)
 	volumeBrowseOnce     sync.Once
 )
 
@@ -54,13 +63,21 @@ func startVolumeBrowse(c *gin.Context) {
 		return
 	}
 
-	cli, err := docker.NewDockerClient()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), volumeBrowseStartTimeout)
+	defer cancel()
+	startedAt := time.Now()
+	release, err := acquireVolumeBrowseStart(ctx)
+	if err != nil {
+		respondError(c, http.StatusGatewayTimeout, "卷浏览器启动等待超时，请重试", nil)
+		return
+	}
+	defer release()
+	cli, err := docker.NewDockerClientWithContext(ctx)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "docker client init failed", err)
 		return
 	}
 	defer cli.Close()
-	ctx := c.Request.Context()
 
 	if _, err := cli.VolumeInspect(ctx, volumeName); err != nil {
 		respondError(c, http.StatusNotFound, "volume not found", err)
@@ -68,111 +85,161 @@ func startVolumeBrowse(c *gin.Context) {
 	}
 
 	readOnly := isVolumeInUse(ctx, cli, volumeName)
-
-	if err := ensureImage(ctx, cli, volumeBrowseImage); err != nil {
+	configured, err := settings.GetSettings()
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "无法读取卷浏览器配置", nil)
+		return
+	}
+	sid := newSessionID()
+	access := &volumeBrowseSession{ID: sid, VolumeName: volumeName, Provider: configured.VolumeBrowserProvider, ReadOnly: readOnly}
+	cfg, hostCfg, err := volumeBrowserContainerConfig(access, volumeName)
+	if err != nil {
+		respondError(c, http.StatusInternalServerError, "无法初始化卷浏览会话", nil)
+		return
+	}
+	if access.Provider == "dufs" {
+		cfg.Image, err = resolveLocalDufsImage(ctx, cli)
+		if err != nil {
+			if errors.Is(err, errDufsImageMissing) {
+				respondError(c, http.StatusConflict, errDufsImageMissing.Error(), nil)
+			} else {
+				respondError(c, http.StatusBadGateway, "无法检查本机 Dufs 镜像，请检查 Docker 服务后重试", err)
+			}
+			return
+		}
+	} else if err := ensureImage(ctx, cli, cfg.Image); err != nil {
 		respondError(c, http.StatusInternalServerError, "pull image failed", err)
 		return
 	}
+	access.ImageID = cfg.Image
 
-	sid := newSessionID()
-	containerName := "tradis-volume-browser-" + sid
-
-	baseURL := "/api/volumes/browse/" + sid + "/fb/"
-	env := []string{
-		"FB_NOAUTH=true",
-		"FB_BASEURL=" + baseURL,
-		"UID=0",
-		"GID=0",
+	// Track construction before Docker sees the container so the orphan reaper
+	// cannot remove a helper that is still starting.
+	volumeBrowseMu.Lock()
+	volumeBrowseStarting[sid] = struct{}{}
+	volumeBrowseMu.Unlock()
+	defer func() {
+		volumeBrowseMu.Lock()
+		delete(volumeBrowseStarting, sid)
+		volumeBrowseMu.Unlock()
+	}()
+	volumeBrowseOnce.Do(startVolumeBrowseReaper)
+	helperAt := time.Now()
+	reused, releaseReuse := reuseIdleVolumeBrowser(ctx, cli, access)
+	defer releaseReuse()
+	if !reused {
+		err = startVolumeBrowserHelper(ctx, cli, cfg, hostCfg, access)
 	}
-
-	exposed := nat.PortSet{
-		nat.Port("80/tcp"): struct{}{},
-	}
-
-	cfg := &container.Config{
-		Image:        volumeBrowseImage,
-		User:         "0:0",
-		Env:          env,
-		ExposedPorts: exposed,
-		Labels: map[string]string{
-			"tradis.managed": "true",
-			"tradis.role":    "volume-browser",
-			"tradis.session": sid,
-			"tradis.volume":  volumeName,
-		},
-	}
-	hostCfg := &container.HostConfig{
-		PortBindings: nat.PortMap{
-			nat.Port("80/tcp"): []nat.PortBinding{{HostIP: "127.0.0.1", HostPort: "0"}},
-		},
-		Mounts: []mount.Mount{
-			{
-				Type:     mount.TypeVolume,
-				Source:   volumeName,
-				Target:   "/srv",
-				ReadOnly: readOnly,
-			},
-		},
-	}
-
-	createResp, err := cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, containerName)
-	if err != nil {
-		respondError(c, http.StatusInternalServerError, "create helper container failed", err)
-		return
-	}
-	if err := cli.ContainerStart(ctx, createResp.ID, types.ContainerStartOptions{}); err != nil {
-		_ = cli.ContainerRemove(ctx, createResp.ID, types.ContainerRemoveOptions{Force: true})
-		respondError(c, http.StatusInternalServerError, "start helper container failed", err)
-		return
-	}
-
-	targetHost := ""
-	for i := 0; i < 15; i++ {
-		ins, err := cli.ContainerInspect(ctx, createResp.ID)
-		if err == nil {
-			targetHost = pickContainerHost(ins)
+	if err != nil || ctx.Err() != nil {
+		if reused {
+			removeVolumeBrowseHelper(cli, access.ContainerID)
 		}
-		if targetHost != "" {
-			break
+		respondError(c, http.StatusBadGateway, "卷浏览器未能启动，请重新打开", nil)
+		return
+	}
+	c.Header("Server-Timing", fmt.Sprintf("prepare;dur=%.1f, helper;dur=%.1f", helperAt.Sub(startedAt).Seconds()*1000, time.Since(helperAt).Seconds()*1000))
+	delivered := false
+	defer func() {
+		if !delivered || ctx.Err() != nil {
+			volumeBrowseMu.Lock()
+			delete(volumeBrowseSessions, sid)
+			volumeBrowseMu.Unlock()
+			removeVolumeBrowseHelper(cli, access.ContainerID)
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if targetHost == "" {
-		_ = cli.ContainerRemove(ctx, createResp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-		respondError(c, http.StatusInternalServerError, "resolve helper container address failed", nil)
-		return
-	}
-	if err := waitForVolumeBrowserReady(ctx, cli, createResp.ID, targetHost); err != nil {
-		_ = cli.ContainerRemove(ctx, createResp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-		respondError(c, http.StatusBadGateway, "helper container not ready", err)
-		return
-	}
+	}()
 
 	volumeBrowseMu.Lock()
-	volumeBrowseSessions[sid] = &volumeBrowseSession{
-		ID:          sid,
-		VolumeName:  volumeName,
-		ContainerID: createResp.ID,
-		TargetHost:  targetHost,
-		ReadOnly:    readOnly,
-		LastSeen:    time.Now(),
-	}
+	access.LastSeen = time.Now()
+	volumeBrowseSessions[sid] = access
 	volumeBrowseMu.Unlock()
-
-	volumeBrowseOnce.Do(startVolumeBrowseReaper)
-
-	_ = database.SaveNotification(&database.Notification{
-		Type:     "info",
-		Category: "system",
-		Message:  fmt.Sprintf("卷文件浏览已启动：%s", volumeName),
-		Read:     false,
-	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"sessionId": sid,
 		"url":       "/api/volumes/browse/" + sid + "/ui",
 		"readOnly":  readOnly,
+		"provider":  access.Provider,
+		"baseUrl":   volumeBrowserPrefix(sid),
 	})
+	delivered = true
+}
+
+func acquireVolumeBrowseStart(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case volumeBrowseStarts <- struct{}{}:
+		return func() { <-volumeBrowseStarts }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func removeVolumeBrowseHelper(cli *docker.Client, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), volumeBrowseCleanupTimeout)
+	defer cancel()
+	_ = cli.ContainerRemove(ctx, id, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+}
+
+func startVolumeBrowserHelper(ctx context.Context, cli *docker.Client, cfg *container.Config, hostCfg *container.HostConfig, access *volumeBrowseSession) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A canceled create can reach Docker without delivering its response. The
+	// deterministic, session-specific name still permits best-effort cleanup.
+	id := fmt.Sprintf("tradis_volume_%s_%d", access.ID, time.Now().UnixMilli())
+	defer func() {
+		if err != nil {
+			removeVolumeBrowseHelper(cli, id)
+		}
+	}()
+	created, err := cli.ContainerCreate(ctx, cfg, hostCfg, nil, nil, id)
+	if err != nil {
+		return err
+	}
+	if created.ID == "" {
+		return errors.New("helper container id missing")
+	}
+	id = created.ID
+	if err := cli.ContainerStart(ctx, id, types.ContainerStartOptions{}); err != nil {
+		return err
+	}
+	addressCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var targetHost string
+	for targetHost == "" {
+		ins, inspectErr := cli.ContainerInspect(addressCtx, id)
+		if inspectErr == nil {
+			targetHost = pickContainerHost(ins)
+		}
+		if err := addressCtx.Err(); err != nil {
+			return err
+		}
+		if targetHost == "" {
+			if err := waitVolumeBrowserRetry(addressCtx); err != nil {
+				return err
+			}
+		}
+	}
+	if err := waitForVolumeBrowserReady(ctx, cli, id, targetHost, access); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	access.ContainerID, access.TargetHost = id, targetHost
+	return nil
+}
+
+func waitVolumeBrowserRetry(ctx context.Context) error {
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func volumeBrowseUI(c *gin.Context) {
@@ -216,17 +283,54 @@ func volumeBrowseUI(c *gin.Context) {
   <script>
     const iframe = document.getElementById('fb');
     const iframeUrl = new URL('` + tp + `', location.origin);
-    iframe.src = iframeUrl.toString();
 
     const hbUrl = new URL('` + hb + `', location.origin);
     const closeUrl = new URL('` + cl + `', location.origin);
 
-    const tick = () => fetch(hbUrl.toString(), { method: 'POST', keepalive: true, credentials: 'same-origin' }).catch(() => {});
+    let timer;
+    let stopped = false;
+    let pending = false;
+    const stop = (message) => {
+      stopped = true;
+      clearTimeout(timer);
+      iframe.remove();
+      const hint = document.querySelector('.hint');
+      hint.textContent = message;
+      hint.setAttribute('role', 'alert');
+    };
+    const tick = async () => {
+      if (stopped || pending) return;
+      clearTimeout(timer);
+      pending = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(hbUrl.toString(), { method: 'POST', credentials: 'same-origin', signal: controller.signal });
+        if (stopped) return;
+        if (!response.ok) {
+          const message = response.status === 401 || response.status === 403
+            ? '登录已失效，请回到面板登录后重新打开卷浏览器。'
+            : response.status === 404
+              ? '浏览会话已结束，请关闭此页面并从面板重新打开卷浏览器。'
+              : '无法连接卷浏览器，请关闭此页面并从面板重新打开。';
+          stop(message);
+          return;
+        }
+        if (!iframe.hasAttribute('src')) iframe.src = iframeUrl.toString();
+      } catch (e) {
+        if (!stopped) stop('无法连接卷浏览器，请关闭此页面并从面板重新打开。');
+      } finally {
+        clearTimeout(timeout);
+        pending = false;
+        if (!stopped) timer = setTimeout(tick, 15000);
+      }
+    };
     tick();
-    const timer = setInterval(tick, 15000);
 
     const close = () => {
-      clearInterval(timer);
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
       try {
         if (navigator.sendBeacon) {
           navigator.sendBeacon(closeUrl.toString(), '');
@@ -254,10 +358,15 @@ func volumeBrowseHeartbeat(c *gin.Context) {
 		return
 	}
 	volumeBrowseMu.Lock()
-	if s, ok := volumeBrowseSessions[sid]; ok && s != nil {
+	s := volumeBrowseSessions[sid]
+	if s != nil {
 		s.LastSeen = time.Now()
 	}
 	volumeBrowseMu.Unlock()
+	if s == nil {
+		respondError(c, http.StatusNotFound, "session not found", nil)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -285,14 +394,12 @@ func volumeBrowseProxy(c *gin.Context) {
 		return
 	}
 
-	s := getVolumeBrowseSession(sid)
+	s, release := beginVolumeBrowseRequest(sid)
 	if s == nil {
 		respondError(c, http.StatusNotFound, "session not found", nil)
 		return
 	}
-	volumeBrowseMu.Lock()
-	s.LastSeen = time.Now()
-	volumeBrowseMu.Unlock()
+	defer release()
 
 	subPath := c.Param("path")
 	if strings.TrimSpace(subPath) == "" {
@@ -302,18 +409,15 @@ func volumeBrowseProxy(c *gin.Context) {
 	basePrefixNoSlash := strings.TrimSuffix(basePrefix, "/")
 
 	target := &url.URL{Scheme: "http", Host: s.TargetHost}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = target.Scheme
-		req.URL.Host = target.Host
-		req.URL.Path = subPath
-		req.URL.RawPath = ""
-		req.Host = target.Host
-		req.Header.Del("X-Forwarded-Host")
-		req.Header.Del("X-Forwarded-Proto")
-		req.Header.Del("X-Forwarded-For")
+	if s.Provider == "dufs" {
+		serveDufsVolumeBrowser(c, s, target, subPath)
+		return
 	}
+	proxy := newVolumeBrowserProxy(target, subPath)
 	proxy.ModifyResponse = func(resp *http.Response) error {
+		if err := isolateVolumeBrowserResponse(resp); err != nil {
+			return err
+		}
 		ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
 		isHTML := strings.Contains(ct, "text/html")
 		if !isHTML {
@@ -325,13 +429,8 @@ func volumeBrowseProxy(c *gin.Context) {
 			p = strings.ToLower(strings.TrimSpace(resp.Request.URL.Path))
 		}
 		if strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".mjs") || strings.HasSuffix(p, ".css") {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
 			_ = resp.Body.Close()
-
-			msg := fmt.Sprintf("unexpected html response for asset path: %s (upstream=%s, status=%d)", p, s.TargetHost, resp.StatusCode)
-			if len(body) > 0 {
-				msg += "\n\n" + string(body)
-			}
+			msg := "卷浏览器资源加载失败，请关闭后重新打开"
 
 			resp.StatusCode = http.StatusBadGateway
 			resp.Status = http.StatusText(resp.StatusCode)
@@ -379,17 +478,26 @@ func volumeBrowseProxy(c *gin.Context) {
 	proxy.ServeHTTP(c.Writer, c.Request)
 }
 
-func waitForVolumeBrowserReady(ctx context.Context, cli *docker.Client, containerID, targetHost string) error {
+func waitForVolumeBrowserReady(ctx context.Context, cli *docker.Client, containerID, targetHost string, access *volumeBrowseSession) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	httpClient := &http.Client{Timeout: 1200 * time.Millisecond}
+	httpClient := &http.Client{Timeout: 1200 * time.Millisecond, Transport: volumeBrowserLocalTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	url := "http://" + targetHost + "/"
+	method := http.MethodGet
+	if access.Provider == "dufs" {
+		url = "http://" + targetHost + volumeBrowserHelperPrefix(access) + "__dufs__/health"
+		method = http.MethodHead
+	}
 	var lastErr error
 
 	for {
 		select {
 		case <-ctx.Done():
+			if err := ctx.Err(); errors.Is(err, context.Canceled) || access.Provider == "dufs" {
+				return err
+			}
 			if lastErr != nil {
 				return fmt.Errorf("timeout waiting for file browser at %s: %w; logs: %s", targetHost, lastErr, readVolumeBrowseContainerLogs(containerID))
 			}
@@ -397,32 +505,37 @@ func waitForVolumeBrowserReady(ctx context.Context, cli *docker.Client, containe
 		default:
 		}
 
-		ins, err := cli.ContainerInspect(ctx, containerID)
-		if err != nil {
-			lastErr = err
-		} else if ins.State != nil {
-			if !ins.State.Running {
-				return fmt.Errorf("helper container exited with code %d: %s; logs: %s", ins.State.ExitCode, strings.TrimSpace(ins.State.Error), readVolumeBrowseContainerLogs(containerID))
-			}
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, method, url, nil)
 		if err != nil {
 			return err
+		}
+		if access.Provider == "dufs" {
+			req.SetBasicAuth("tradis", access.HelperKey)
 		}
 		resp, err := httpClient.Do(req)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16*1024))
 			_ = resp.Body.Close()
-			if resp.StatusCode < http.StatusInternalServerError {
+			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 				return nil
 			}
 			lastErr = fmt.Errorf("http status %d", resp.StatusCode)
 		} else {
 			lastErr = err
 		}
+		// A healthy HTTP endpoint needs no additional Docker round trip. Inspect
+		// only failed probes to distinguish a stopped helper from slow startup.
+		ins, err := cli.ContainerInspect(ctx, containerID)
+		if err == nil && ins.State != nil && !ins.State.Running {
+			if access.Provider == "dufs" {
+				return errors.New("卷浏览器启动失败，请检查 Docker 服务后重试")
+			}
+			return fmt.Errorf("helper container exited with code %d: %s; logs: %s", ins.State.ExitCode, strings.TrimSpace(ins.State.Error), readVolumeBrowseContainerLogs(containerID))
+		}
 
-		time.Sleep(200 * time.Millisecond)
+		if err := waitVolumeBrowserRetry(ctx); err != nil {
+			return err
+		}
 	}
 }
 
@@ -498,32 +611,27 @@ func startVolumeBrowseReaper() {
 		defer ticker.Stop()
 		for range ticker.C {
 			expired := make([]string, 0, 8)
-			expiredSet := map[string]struct{}{}
 			now := time.Now()
-			snapshot := map[string]*volumeBrowseSession{}
 			volumeBrowseMu.Lock()
 			for sid, s := range volumeBrowseSessions {
-				snapshot[sid] = s
 				if s == nil {
 					expired = append(expired, sid)
-					expiredSet[sid] = struct{}{}
 					continue
 				}
-				if now.Sub(s.LastSeen) > volumeBrowseTTL {
+				if s.Requests == 0 && now.Sub(s.LastSeen) > volumeBrowseTTL {
 					expired = append(expired, sid)
-					expiredSet[sid] = struct{}{}
 				}
 			}
 			volumeBrowseMu.Unlock()
 			for _, sid := range expired {
-				_ = closeVolumeBrowseSession(sid)
+				_ = closeVolumeBrowseSessionBefore(sid, now.Add(-volumeBrowseTTL))
 			}
-			cleanupOrphanVolumeBrowsers(snapshot, expiredSet)
+			cleanupOrphanVolumeBrowsers()
 		}
 	}()
 }
 
-func cleanupOrphanVolumeBrowsers(sessions map[string]*volumeBrowseSession, expired map[string]struct{}) {
+func cleanupOrphanVolumeBrowsers() {
 	cli, err := docker.NewDockerClient()
 	if err != nil {
 		return
@@ -542,20 +650,27 @@ func cleanupOrphanVolumeBrowsers(sessions map[string]*volumeBrowseSession, expir
 	}
 	for _, c := range list {
 		sid := strings.TrimSpace(c.Labels["tradis.session"])
-		if sid == "" {
-			_ = cli.ContainerRemove(ctx, c.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-			continue
+		volumeBrowseMu.Lock()
+		_, starting := volumeBrowseStarting[sid]
+		s := volumeBrowseSessions[sid]
+		active := starting || (s != nil && s.ContainerID == c.ID)
+		if idle := volumeBrowseIdle[c.ID]; idle != nil {
+			if time.Since(idle.LastSeen) < volumeBrowserIdleTTL {
+				active = true
+			} else {
+				delete(volumeBrowseIdle, c.ID)
+			}
 		}
-		if _, ok := expired[sid]; ok {
-			_ = cli.ContainerRemove(ctx, c.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-			continue
+		if !active {
+			for _, session := range volumeBrowseSessions {
+				if session != nil && session.ContainerID == c.ID {
+					active = true
+					break
+				}
+			}
 		}
-		s := sessions[sid]
-		if s == nil {
-			_ = cli.ContainerRemove(ctx, c.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-			continue
-		}
-		if s.ContainerID != "" && s.ContainerID != c.ID {
+		volumeBrowseMu.Unlock()
+		if !active {
 			_ = cli.ContainerRemove(ctx, c.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 			continue
 		}
@@ -563,32 +678,69 @@ func cleanupOrphanVolumeBrowsers(sessions map[string]*volumeBrowseSession, expir
 }
 
 func closeVolumeBrowseSession(sid string) error {
+	return closeVolumeBrowseSessionBefore(sid, time.Time{})
+}
+
+func takeVolumeBrowseSession(sid string, expiredBefore time.Time) *volumeBrowseSession {
+	s, _ := takeVolumeBrowseSessionForClose(sid, expiredBefore, false)
+	return s
+}
+
+func takeVolumeBrowseSessionForClose(sid string, expiredBefore time.Time, retain bool) (*volumeBrowseSession, bool) {
 	s := (*volumeBrowseSession)(nil)
 	volumeBrowseMu.Lock()
+	defer volumeBrowseMu.Unlock()
 	if v, ok := volumeBrowseSessions[sid]; ok {
+		// Heartbeats or requests may have arrived after the reaper's scan.
+		if !expiredBefore.IsZero() && v != nil && (v.Requests > 0 || v.LastSeen.After(expiredBefore)) {
+			return nil, false
+		}
 		s = v
 		delete(volumeBrowseSessions, sid)
 	}
-	volumeBrowseMu.Unlock()
+	return s, retain && retainIdleVolumeBrowserLocked(s)
+}
+
+func closeVolumeBrowseSessionBefore(sid string, expiredBefore time.Time) error {
+	s, retained := takeVolumeBrowseSessionForClose(sid, expiredBefore, expiredBefore.IsZero())
 	if s == nil {
 		return nil
 	}
 
-	cli, err := docker.NewDockerClient()
-	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = cli.ContainerRemove(ctx, s.ContainerID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
-		cli.Close()
+	if !retained {
+		cli, err := docker.NewDockerClient()
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = cli.ContainerRemove(ctx, s.ContainerID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+			cli.Close()
+		}
 	}
 
-	_ = database.SaveNotification(&database.Notification{
-		Type:     "info",
-		Category: "system",
-		Message:  fmt.Sprintf("卷文件浏览已关闭：%s", s.VolumeName),
-		Read:     false,
-	})
 	return nil
+}
+
+func beginVolumeBrowseRequest(sid string) (*volumeBrowseSession, func()) {
+	volumeBrowseMu.Lock()
+	defer volumeBrowseMu.Unlock()
+	s := volumeBrowseSessions[sid]
+	if s == nil {
+		return nil, func() {}
+	}
+	s.Requests++
+	s.LastSeen = time.Now()
+	copy := *s
+	var once sync.Once
+	return &copy, func() {
+		once.Do(func() {
+			volumeBrowseMu.Lock()
+			defer volumeBrowseMu.Unlock()
+			if volumeBrowseSessions[sid] == s {
+				s.Requests--
+				s.LastSeen = time.Now()
+			}
+		})
+	}
 }
 
 func getVolumeBrowseSession(sid string) *volumeBrowseSession {
@@ -661,11 +813,14 @@ func isVolumeInUse(ctx context.Context, cli *docker.Client, volName string) bool
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	containers, err := cli.ContainerList(ctx, types.ContainerListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, types.ContainerListOptions{All: true, Filters: filters.NewArgs(filters.Arg("volume", volName))})
 	if err != nil {
 		return true
 	}
 	for _, ctr := range containers {
+		if ctr.Labels["tradis.role"] == "volume-browser" {
+			continue
+		}
 		for _, m := range ctr.Mounts {
 			if m.Type == "volume" && strings.TrimSpace(m.Name) == volName {
 				return true
@@ -676,9 +831,18 @@ func isVolumeInUse(ctx context.Context, cli *docker.Client, volName string) bool
 }
 
 func requireAdmin(c *gin.Context) bool {
-	u := strings.TrimSpace(c.GetString("username"))
-	if u == "admin" {
-		return true
+	// Both client editions currently authenticate local management accounts;
+	// neither has a non-administrator role. Revalidate the stable identity and
+	// session version supplied by AuthMiddleware. Mutable names and unrelated
+	// account rows must not restrict a valid management session.
+	id, version := c.GetInt("user_id"), c.GetInt("token_version")
+	if id > 0 && version > 0 && database.GetDB() != nil {
+		var currentVersion int
+		err := database.GetDB().QueryRowContext(c.Request.Context(),
+			"SELECT token_version FROM users WHERE id = ?", id).Scan(&currentVersion)
+		if err == nil && currentVersion == version {
+			return true
+		}
 	}
 	respondError(c, http.StatusForbidden, "管理员权限 required", nil)
 	return false

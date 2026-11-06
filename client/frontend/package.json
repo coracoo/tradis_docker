@@ -1,12 +1,13 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.9.8",
+  "version": "0.9.9",
   "type": "module",
   "scripts": {
     "dev": "VITE_TRADIS_EDITION=community vite",
-    "build": "VITE_TRADIS_EDITION=community vite build",
-    "build:community": "VITE_TRADIS_EDITION=community vite build",
+    "icons:check": "node scripts/check-app-icons.mjs",
+    "build": "npm run icons:check && VITE_TRADIS_EDITION=community vite build",
+    "build:community": "npm run icons:check && VITE_TRADIS_EDITION=community vite build",
     "verify:community": "npm run build:community && node scripts/verify-community-build.mjs",
     "preview": "vite preview"
   },

@@ -7,7 +7,7 @@
         class="anchored-menu"
         :data-placement="placement"
         :style="[menuStyle, sizeStyle]"
-        role="menu"
+        :role="role"
         @pointerdown.stop
       >
         <slot />
@@ -20,6 +20,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 const props = defineProps({
+  role: {
+    type: String,
+    default: 'menu',
+    validator: value => ['menu', 'tooltip'].includes(value)
+  },
   open: {
     type: Boolean,
     default: false
@@ -41,6 +46,11 @@ const props = defineProps({
     default: 'end',
     validator: value => ['start', 'end'].includes(value)
   },
+  preferredPlacement: {
+    type: String,
+    default: 'auto',
+    validator: value => ['auto', 'above'].includes(value)
+  },
   minWidth: {
     type: [Number, String],
     default: null
@@ -53,6 +63,7 @@ const props = defineProps({
 
 const emit = defineEmits(['update:open'])
 const menuRef = ref(null)
+let resizeObserver = null
 const placement = ref('below')
 const menuStyle = ref({
   position: 'fixed',
@@ -82,7 +93,7 @@ function updatePosition() {
 
   const anchorRect = anchor.getBoundingClientRect()
   const menuRect = menu.getBoundingClientRect()
-  const menuWidth = menuRect.width || menu.offsetWidth || 152
+  const menuWidth = menu.offsetWidth || menuRect.width || 152
   const menuHeight = menuRect.height || menu.offsetHeight || 160
   const viewportWidth = window.innerWidth || document.documentElement.clientWidth
   const viewportHeight = window.innerHeight || document.documentElement.clientHeight
@@ -94,9 +105,11 @@ function updatePosition() {
 
   const belowTop = anchorRect.bottom + props.gap
   const aboveTop = anchorRect.top - menuHeight - props.gap
-  const shouldOpenAbove = belowTop + menuHeight > viewportHeight - props.viewportPadding
+  const shouldOpenAbove = props.preferredPlacement === 'above' || belowTop + menuHeight > viewportHeight - props.viewportPadding
   placement.value = shouldOpenAbove ? 'above' : 'below'
   const maxTop = Math.max(props.viewportPadding, viewportHeight - menuHeight - props.viewportPadding)
+  const aboveBottom = Math.min(anchorRect.top - props.gap, viewportHeight - props.viewportPadding)
+  const availableAbove = Math.max(0, aboveBottom - props.viewportPadding)
   const top = Math.min(
     Math.max(props.viewportPadding, shouldOpenAbove ? aboveTop : belowTop),
     maxTop
@@ -104,7 +117,11 @@ function updatePosition() {
 
   menuStyle.value = {
     position: 'fixed',
-    top: `${Math.round(top)}px`,
+    // Anchor the bottom edge directly: animated DOMRects and content resizing
+    // must not feed back into the position of an upward scrolling menu.
+    ...(props.preferredPlacement === 'above'
+      ? { bottom: `${viewportHeight - aboveBottom}px`, maxHeight: `${availableAbove}px`, overflowY: 'auto' }
+      : { top: `${Math.round(top)}px` }),
     left: `${Math.round(left)}px`,
     visibility: 'visible',
     transformOrigin: `${shouldOpenAbove ? 'bottom' : 'top'} ${props.align === 'start' ? 'left' : 'right'}`
@@ -121,7 +138,8 @@ function handleKeydown(event) {
   if (event.key === 'Escape') close()
 }
 
-function handleScroll() {
+function handleScroll(event) {
+  if (event.target instanceof Node && menuRef.value?.contains(event.target)) return
   close()
 }
 
@@ -133,6 +151,8 @@ function addGlobalListeners() {
 }
 
 function removeGlobalListeners() {
+  resizeObserver?.disconnect()
+  resizeObserver = null
   document.removeEventListener('pointerdown', handleOutsidePointer, true)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', updatePosition)
@@ -153,7 +173,12 @@ watch(
     }
     placement.value = 'below'
     await nextTick()
+    if (!props.open) return
     updatePosition()
+    if (typeof ResizeObserver !== 'undefined' && menuRef.value) {
+      resizeObserver = new ResizeObserver(updatePosition)
+      resizeObserver.observe(menuRef.value)
+    }
     addGlobalListeners()
   },
   { immediate: true }
@@ -166,6 +191,7 @@ onBeforeUnmount(removeGlobalListeners)
 .anchored-menu {
   --anchored-menu-shift: calc(var(--motion-distance-micro) * -1);
   z-index: 3000;
+  box-sizing: border-box;
   display: grid;
   min-width: var(--anchored-menu-min-width, 152px);
   max-width: var(--anchored-menu-max-width, min(240px, calc(100vw - 16px)));
@@ -207,7 +233,8 @@ onBeforeUnmount(removeGlobalListeners)
   font-size: 0.8125rem;
   font-weight: 500;
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -218,12 +245,26 @@ onBeforeUnmount(removeGlobalListeners)
   background: var(--bg-secondary);
 }
 
+.anchored-menu :deep([role='menuitem']:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .anchored-menu :deep([role='menuitem'].danger) {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .anchored-menu :deep([role='menuitem'].danger:hover),
 .anchored-menu :deep([role='menuitem'].danger:focus-visible) {
   background: var(--color-danger-100);
+}
+
+.anchored-menu :deep([role='menuitem'].warning) {
+  color: var(--status-warning-fg);
+}
+
+.anchored-menu :deep([role='menuitem'].warning:hover),
+.anchored-menu :deep([role='menuitem'].warning:focus-visible) {
+  background: var(--status-warning-bg);
 }
 </style>

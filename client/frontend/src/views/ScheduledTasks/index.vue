@@ -24,11 +24,18 @@
           />
         </div>
         <div class="toolbar-right">
-          <button class="secondary-btn" :disabled="loading" @click="loadJobs">
+          <template v-if="checkedJobs.length">
+            <span class="task-selection-count" aria-live="polite">已选 {{ checkedJobs.length }} 项</span>
+            <button class="secondary-btn" data-resource-action="start" type="button" data-test="batch-enable" :disabled="batchWorking || !checkedJobs.some(job => !job.Enabled)" @click="batchJobs('enable')">批量启用</button>
+            <button class="secondary-btn" data-resource-action="pause" type="button" data-test="batch-disable" :disabled="batchWorking || !checkedJobs.some(job => job.Enabled)" @click="batchJobs('disable')">批量禁用</button>
+            <button class="secondary-btn" data-resource-action="start" type="button" data-test="batch-run" :disabled="batchWorking" @click="batchJobs('run')">立即执行</button>
+            <button class="secondary-btn batch-danger" data-resource-action="remove" type="button" data-test="batch-delete" :disabled="batchWorking" @click="batchJobs('remove')">批量删除</button>
+          </template>
+          <button class="secondary-btn" :disabled="loading || batchWorking" @click="loadJobs">
             <DynamicIcon name="refresh" :size="16" />
             刷新
           </button>
-          <button class="primary-btn" @click="openCreateDialog">
+          <button class="primary-btn" :disabled="batchWorking" @click="openCreateDialog">
             <DynamicIcon name="plus" :size="16" />
             新建任务
           </button>
@@ -36,16 +43,47 @@
       </div>
     </template>
 
-    <ResourcePanel>
+    <ResourceBoard>
+    <ResourcePanel
+      v-model:checked-keys="checkedJobIds"
+      :selection-items="filteredJobs"
+      selection-key="ID"
+      :selection-disabled="loading || batchWorking || submitting || showFormDialog"
+    >
       <ResourceTable
         :columns="taskColumns"
         :rows="filteredJobs"
-        table-key="scheduled-tasks-v2"
+        table-key="scheduled-tasks-v3"
         row-key="ID"
+        :row-class="job => checkedJobIds.includes(job.ID) ? 'is-checked' : ''"
         :loading="loading && jobs.length === 0"
-        :interactive="false"
+        :selected-key="selectedJobId"
         aria-label="定时任务列表"
+        @select="selectJob"
       >
+        <template #header-check>
+          <input
+            type="checkbox"
+            class="task-batch-check"
+            :checked="allVisibleChecked"
+            :indeterminate.prop="checkedJobs.length > 0 && !allVisibleChecked"
+            :disabled="loading || batchWorking || filteredJobs.length === 0"
+            aria-label="全选当前任务"
+            @click.stop
+            @change="toggleJobCheckAll"
+          />
+        </template>
+        <template #cell-check="{ row: job }">
+          <input
+            type="checkbox"
+            class="task-batch-check"
+            :checked="checkedJobIds.includes(job.ID)"
+            :disabled="loading || batchWorking"
+            :aria-label="`选择任务 ${job.Name}`"
+            @click.stop
+            @change="toggleJobCheck(job.ID)"
+          />
+        </template>
         <template #empty>
           <EmptyState
             v-if="jobs.length === 0"
@@ -68,7 +106,7 @@
               <DynamicIcon name="clock" :size="16" />
             </span>
             <span class="resource-name-copy">
-              <strong>{{ job.Name }}</strong>
+              <strong :title="job.Name">{{ job.Name }}</strong>
               <small>任务 #{{ job.ID }}</small>
             </span>
           </div>
@@ -85,10 +123,10 @@
           </span>
         </template>
         <template #cell-enabled="{ row: job }">
-          <button class="enable-toggle" :class="{ enabled: job.Enabled }" @click.stop="toggleEnabled(job)">
-            <span class="toggle-dot"></span>
+          <span class="enable-toggle" :class="{ enabled: job.Enabled }">
+            <StatusIndicator :status="job.Enabled ? 'success' : 'disabled'" />
             <span>{{ job.Enabled ? '启用' : '禁用' }}</span>
-          </button>
+          </span>
         </template>
         <template #cell-last="{ row: job }">
           <div class="time-cell">
@@ -102,23 +140,46 @@
           <span class="mono-cell">{{ formatTime(job.NextRunAt) }}</span>
         </template>
         <template #cell-actions="{ row: job }">
-          <div class="cell-actions">
-            <button class="table-btn primary" title="立即执行" @click.stop="runNow(job)">
+          <ResourceRowActions>
+            <button class="table-btn" data-resource-action="start" title="立即运行一次" :disabled="jobBusy(job)" @click.stop="runNow(job)">
               <DynamicIcon name="play" :size="14" />
             </button>
-            <button class="table-btn" title="执行历史" @click.stop="openRunsDialog(job)">
+            <button class="table-btn" :data-resource-action="job.Enabled ? 'pause' : 'start'" :title="job.Enabled ? '暂停' : '启动'" :disabled="jobBusy(job)" @click.stop="toggleEnabled(job)">
+              <DynamicIcon :name="job.Enabled ? 'pause' : 'power'" :size="14" />
+            </button>
+            <button class="table-btn" data-resource-action="logs" title="执行历史" @click.stop="selectJob(job)">
               <DynamicIcon name="history" :size="14" />
             </button>
-            <button class="table-btn" title="编辑" @click.stop="openEditDialog(job)">
+            <button class="table-btn" data-resource-action="edit" title="编辑" :disabled="jobBusy(job)" @click.stop="openEditDialog(job)">
               <DynamicIcon name="edit" :size="14" />
             </button>
-            <button class="table-btn danger" title="删除" @click.stop="removeJob(job)">
+            <button class="table-btn danger" data-resource-action="remove" title="删除" :disabled="jobBusy(job)" @click.stop="removeJob(job)">
               <DynamicIcon name="trash" :size="14" />
             </button>
-          </div>
+          </ResourceRowActions>
         </template>
       </ResourceTable>
     </ResourcePanel>
+    <template #context>
+      <ResourceContextPanel aria-label="定时任务执行历史" :motion-key="selectedJobId || 'empty'">
+        <template v-if="runsJob">
+          <div class="context-header">
+            <span class="resource-kind task"><DynamicIcon name="clock" :size="18" /></span>
+            <div><strong :title="runsJob.Name">{{ runsJob.Name }}</strong><span>执行历史</span></div>
+          </div>
+          <div v-if="runsLoading" class="context-empty">正在读取执行记录...</div>
+          <div v-else-if="runs.length === 0" class="context-empty">暂无执行记录</div>
+          <div v-else class="run-items" aria-label="执行记录">
+            <div v-for="run in runs" :key="run.ID" class="run-item">
+              <time class="run-time">{{ formatTime(run.CreatedAt) }}</time>
+              <span class="run-status"><StatusIndicator :status="run.Status" />{{ statusLabel(run.Status) }}</span>
+            </div>
+          </div>
+        </template>
+        <div v-else class="context-empty">暂无可查看的任务</div>
+      </ResourceContextPanel>
+    </template>
+    </ResourceBoard>
 
     <!-- 创建/编辑对话框 -->
     <Modal v-model:visible="showFormDialog" :title="editingJob ? '编辑定时任务' : '新建定时任务'" width="560px">
@@ -205,45 +266,29 @@
       </template>
     </Modal>
 
-    <!-- 执行历史对话框 -->
-    <Modal v-model:visible="showRunsDialog" :title="`执行历史 - ${runsJob?.Name || ''}`" width="640px">
-      <div class="runs-list">
-        <div v-if="runsLoading" class="loading-state small">
-          <DynamicIcon name="loader" :size="24" />
-          <span>加载中...</span>
-        </div>
-        <div v-else-if="runs.length === 0" class="empty-cell">暂无执行记录</div>
-        <div v-else class="run-items">
-          <div v-for="run in runs" :key="run.ID" class="run-item">
-            <span class="run-status-dot" :class="`dot-${run.Status}`"></span>
-            <span class="run-time">{{ formatTime(run.CreatedAt) }}</span>
-            <span class="status-badge" :class="`status-${run.Status}`">{{ statusLabel(run.Status) }}</span>
-            <span v-if="run.Error" class="run-error" :title="run.Error">{{ run.Error }}</span>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <button class="btn btn-default" @click="showRunsDialog = false">关闭</button>
-      </template>
-    </Modal>
   </ResourceWorkbench>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Modal from '@/components/feedback/Modal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import ResourcePanel from '@/components/resource-workbench/ResourcePanel.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
+import ResourceBoard from '@/components/resource-workbench/ResourceBoard.vue'
+import ResourceContextPanel from '@/components/resource-workbench/ResourceContextPanel.vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { usePageAction } from '@/composables/usePageAction.js'
 import { useUiStore } from '@/stores/ui.js'
 import taskApi from '@/api/scheduledTasks.js'
 import containerApi from '@/api/containers.js'
 import { listProtectionPolicies } from '@edition/scheduled-task-features'
 import { formatTime } from '@/utils/format.js'
+import { notifyBatchResult } from '@/utils/batchFeedback.js'
 
 const uiStore = useUiStore()
 
@@ -252,6 +297,9 @@ const loading = ref(false)
 const submitting = ref(false)
 const searchQuery = ref('')
 const protectionPolicies = ref([])
+const checkedJobIds = ref([])
+const batchWorking = ref(false)
+const workingJobIds = ref([])
 
 // 容器列表（创建表单用）
 const containersList = ref([])
@@ -273,10 +321,12 @@ const form = ref({
 const cronPreview = ref('')
 
 // 执行历史
-const showRunsDialog = ref(false)
-const runsJob = ref(null)
+const selectedJobId = ref(null)
+const runsJob = computed(() => jobs.value.find(job => job.ID === selectedJobId.value) || null)
 const runs = ref([])
 const runsLoading = ref(false)
+let runsRequestSequence = 0
+let refreshTimer = null
 
 const cronPresets = [
   { label: '每小时', expr: '@hourly' },
@@ -289,14 +339,15 @@ const cronPresets = [
 const CONTAINER_TASKS = ['container_start', 'container_stop', 'container_restart']
 
 const taskColumns = [
-  { key: 'name', label: '名称', width: 164, minWidth: 142, flex: true },
+  { key: 'check', label: '', width: 40, minWidth: 36, cellClass: 'cell-check' },
+  { key: 'name', label: '名称', width: 164, minWidth: 128 },
   { key: 'type', label: '类型', width: 112, minWidth: 96 },
   { key: 'cron', label: '调度', width: 102, minWidth: 90 },
   { key: 'target', label: '目标', width: 120, minWidth: 104 },
   { key: 'enabled', label: '状态', width: 88, minWidth: 82 },
   { key: 'last', label: '上次运行', width: 148, minWidth: 128 },
   { key: 'next', label: '下次运行', width: 130, minWidth: 114 },
-  { key: 'actions', label: '操作', headerClass: 'actions-heading', cellClass: 'actions-cell', width: 140, minWidth: 136 }
+  { key: 'actions', label: '操作', headerClass: 'actions-heading', cellClass: 'actions-cell', width: 192, minWidth: 108 }
 ]
 
 const taskRail = computed(() => {
@@ -307,7 +358,7 @@ const taskRail = computed(() => {
     { label: '全部任务', value: jobs.value.length, note: '已登记的后台调度', icon: 'clock', tone: 'info' },
     { label: '已启用', value: enabled, note: '当前参与调度', icon: 'check-circle', tone: 'success' },
     { label: '容器任务', value: containerTasks, note: '启动、停止与重启', icon: 'container', tone: 'primary' },
-    { label: '最近失败', value: failed, note: failed ? '建议检查执行历史' : '最近运行正常', icon: 'alert-circle', tone: failed ? 'warning' : 'muted' }
+    { label: '最近失败', value: failed, note: failed ? '建议检查执行历史' : '最近运行正常', icon: 'alert-circle', tone: failed ? 'danger' : 'muted' }
   ]
 })
 
@@ -517,60 +568,151 @@ async function submitForm() {
 }
 
 async function toggleEnabled(job) {
+  if (jobBusy(job)) return
+  workingJobIds.value.push(job.ID)
   try {
-    await taskApi.update(job.ID, { name: job.Name, task_type: job.TaskType, cron_expr: job.CronExpr, enabled: !job.Enabled })
+    await taskApi.update(job.ID, { name: job.Name, task_type: job.TaskType, cron_expr: job.CronExpr, enabled: !job.Enabled, ...(job.PayloadJSON ? { payload_json: job.PayloadJSON } : {}) })
     uiStore.toastSuccess(job.Enabled ? '已禁用' : '已启用')
     await loadJobs()
   } catch (e) {
     uiStore.toastError('操作失败: ' + (e.message || ''))
+  } finally {
+    workingJobIds.value = workingJobIds.value.filter(id => id !== job.ID)
+  }
+}
+
+const checkedJobs = computed(() => filteredJobs.value.filter(job => checkedJobIds.value.includes(job.ID)))
+const allVisibleChecked = computed(() => filteredJobs.value.length > 0
+  && filteredJobs.value.every(job => checkedJobIds.value.includes(job.ID)))
+
+function toggleJobCheck(id) {
+  const next = new Set(checkedJobIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  checkedJobIds.value = [...next]
+}
+
+function toggleJobCheckAll() {
+  checkedJobIds.value = allVisibleChecked.value ? [] : filteredJobs.value.map(job => job.ID)
+}
+
+watch(filteredJobs, rows => {
+  const visible = new Set(rows.map(job => job.ID))
+  checkedJobIds.value = checkedJobIds.value.filter(id => visible.has(id))
+  const next = rows.find(job => job.ID === selectedJobId.value) || rows[0]
+  if (next) selectJob(next)
+  else {
+    runsRequestSequence += 1
+    selectedJobId.value = null
+    runs.value = []
+    runsLoading.value = false
+  }
+})
+
+async function batchJobs(action) {
+  if (batchWorking.value || workingJobIds.value.length) return
+  const targets = checkedJobs.value.filter(job => action === 'enable' ? !job.Enabled
+    : action === 'disable' ? job.Enabled : true)
+  if (!targets.length) return
+  const label = { enable: '批量启用', disable: '批量禁用', run: '批量执行触发', remove: '批量删除' }[action]
+  if (!label) return
+  batchWorking.value = true
+  try {
+    if (action === 'run' || action === 'remove') {
+      const confirmed = await uiStore.confirm({
+        type: action === 'remove' ? 'danger' : 'warning',
+        title: action === 'remove' ? '批量删除任务' : '批量执行任务',
+        message: action === 'remove'
+          ? `确定删除选中的 ${targets.length} 个定时任务吗？此操作不可撤销。`
+          : `确定立即执行选中的 ${targets.length} 个任务吗？`,
+        confirmText: action === 'remove' ? '删除' : '执行'
+      })
+      if (!confirmed) return
+    }
+    let succeeded = 0
+    const failures = []
+    const failedIds = []
+    for (const job of targets) {
+      try {
+        if (action === 'remove') await taskApi.remove(job.ID)
+        else if (action === 'run') await taskApi.runNow(job.ID)
+        else await taskApi.update(job.ID, {
+          name: job.Name, task_type: job.TaskType, cron_expr: job.CronExpr,
+          enabled: action === 'enable', ...(job.PayloadJSON ? { payload_json: job.PayloadJSON } : {})
+        })
+        succeeded += 1
+      } catch (error) {
+        failedIds.push(job.ID)
+        failures.push({ name: job.Name, reason: error.message || '' })
+      }
+    }
+    checkedJobIds.value = failedIds
+    await loadJobs()
+    notifyBatchResult(uiStore, { label, succeeded, failures })
+  } finally {
+    batchWorking.value = false
   }
 }
 
 async function runNow(job) {
-  const confirmed = await uiStore.confirm({
-    title: '立即执行',
-    message: `确定立即执行任务「${job.Name}」吗？`,
-    confirmText: '执行'
-  })
-  if (!confirmed) return
+  if (jobBusy(job)) return
+  workingJobIds.value.push(job.ID)
   try {
+    const confirmed = await uiStore.confirm({
+      title: '立即执行',
+      message: `确定立即执行任务「${job.Name}」吗？`,
+      confirmText: '执行'
+    })
+    if (!confirmed) return
     await taskApi.runNow(job.ID)
     uiStore.toastSuccess('已触发，请稍后查看执行历史')
-    setTimeout(() => loadJobs(), 2000)
+    await selectJob(job)
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => loadJobs(), 2000)
   } catch (e) {
     uiStore.toastError('触发失败: ' + (e.message || ''))
+  } finally {
+    workingJobIds.value = workingJobIds.value.filter(id => id !== job.ID)
   }
 }
 
 async function removeJob(job) {
-  const confirmed = await uiStore.confirm({
-    type: 'danger',
-    title: '删除任务',
-    message: `确定删除定时任务「${job.Name}」吗？此操作不可撤销。`,
-    confirmText: '删除'
-  })
-  if (!confirmed) return
+  if (jobBusy(job)) return
+  workingJobIds.value.push(job.ID)
   try {
+    const confirmed = await uiStore.confirm({
+      type: 'danger',
+      title: '删除任务',
+      message: `确定删除定时任务「${job.Name}」吗？此操作不可撤销。`,
+      confirmText: '删除'
+    })
+    if (!confirmed) return
     await taskApi.remove(job.ID)
     uiStore.toastSuccess('已删除')
     await loadJobs()
   } catch (e) {
     uiStore.toastError('删除失败: ' + (e.message || ''))
+  } finally {
+    workingJobIds.value = workingJobIds.value.filter(id => id !== job.ID)
   }
 }
 
-async function openRunsDialog(job) {
-  runsJob.value = job
+function jobBusy(job) {
+  return batchWorking.value || workingJobIds.value.includes(job.ID)
+}
+
+async function selectJob(job) {
+  const requestSequence = ++runsRequestSequence
+  selectedJobId.value = job.ID
   runs.value = []
   runsLoading.value = true
-  showRunsDialog.value = true
   try {
     const data = await taskApi.runs(job.ID)
-    runs.value = data?.runs || []
+    if (requestSequence === runsRequestSequence) runs.value = data?.runs || []
   } catch (e) {
-    uiStore.toastError('加载执行历史失败: ' + (e.message || ''))
+    if (requestSequence === runsRequestSequence) uiStore.toastError('加载执行历史失败: ' + (e.message || ''))
   } finally {
-    runsLoading.value = false
+    if (requestSequence === runsRequestSequence) runsLoading.value = false
   }
 }
 
@@ -579,30 +721,46 @@ usePageAction({ create: openCreateDialog })
 onMounted(() => {
   loadJobs()
 })
+onBeforeUnmount(() => {
+  runsRequestSequence += 1
+  clearTimeout(cronTimer)
+  clearTimeout(refreshTimer)
+})
 </script>
 
 <style scoped>
+.task-batch-check {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--action-primary-bg);
+  cursor: pointer;
+}
+.task-selection-count { color: var(--text-secondary); white-space: nowrap; }
+.batch-danger { color: var(--status-danger-fg); }
+.batch-danger:hover:not(:disabled) { background: var(--status-danger-bg); }
 .scheduled-tasks-workbench {
   --resource-accent: var(--color-primary-500);
-  --resource-accent-strong: var(--color-primary-700);
-  --resource-row-hover: color-mix(in srgb, var(--color-primary-500) 7%, var(--bg-elevated));
+  --resource-accent-strong: var(--status-primary-fg);
+  --resource-row-hover: var(--bg-hover);
 }
 
 .rail-icon.info,
 .rail-icon.primary {
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
   background: var(--color-primary-100);
 }
 
 .rail-icon.success {
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
   background: var(--color-success-100);
 }
 
 .rail-icon.warning {
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
   background: var(--color-warning-100);
 }
+
+.rail-icon.danger { color: var(--status-danger-fg); background: var(--status-danger-bg); }
 
 .rail-icon.muted {
   color: var(--text-secondary);
@@ -621,6 +779,7 @@ onMounted(() => {
 .toolbar-right {
   gap: 8px;
   flex: 0 0 auto;
+  flex-wrap: wrap;
 }
 
 .secondary-btn,
@@ -628,11 +787,11 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
   gap: 7px;
   border: 1px solid var(--border-default);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
@@ -645,13 +804,15 @@ onMounted(() => {
 .secondary-btn {
   display: inline-flex;
   justify-content: center;
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .secondary-btn:hover:not(:disabled),
 .btn:hover:not(:disabled) {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  border-color: var(--border-default);
+  background: var(--action-secondary-hover);
+  color: var(--text-primary);
 }
 
 .secondary-btn:disabled,
@@ -661,13 +822,17 @@ onMounted(() => {
 }
 
 .btn-primary {
-  border-color: var(--color-primary-700);
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
+.btn-primary:hover:not(:disabled) { border-color: var(--action-primary-hover); background: var(--action-primary-hover); color: var(--action-primary-fg); }
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
+
 .btn-default {
-  background: var(--bg-elevated);
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .primary-btn {
@@ -675,12 +840,12 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
-  border: 1px solid var(--color-primary-700);
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  border: 1px solid var(--action-primary-bg);
+  border-radius: var(--control-radius);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
   font-size: 0.875rem;
   font-weight: 600;
@@ -691,11 +856,11 @@ onMounted(() => {
 }
 
 .primary-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--color-primary-700) 82%, black);
-  background: linear-gradient(135deg, var(--color-primary-600), var(--color-primary-700));
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+  border-color: var(--action-primary-hover);
+  background: var(--action-primary-hover);
 }
+
+.primary-btn:active:not(:disabled) { background: var(--action-primary-active); }
 
 .primary-btn:disabled {
   cursor: not-allowed;
@@ -719,7 +884,7 @@ onMounted(() => {
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
   background: var(--color-primary-100);
 }
 
@@ -773,7 +938,7 @@ onMounted(() => {
   min-width: 0;
   color: var(--text-secondary);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
 }
 
 .type-badge {
@@ -782,41 +947,41 @@ onMounted(() => {
   border-radius: 10px;
   font-size: 0.75rem;
   background: var(--color-primary-50, var(--bg-tertiary));
-  color: var(--color-primary-600, var(--text-primary));
+  color: var(--status-primary-fg);
   white-space: nowrap;
 }
 
 .type-badge.type-build_cache_prune {
   background: var(--color-warning-50, var(--bg-tertiary));
-  color: var(--color-warning-600, var(--text-primary));
+  color: var(--status-warning-fg);
 }
 .type-badge.type-image_update_check {
   background: var(--color-accent-50, var(--bg-tertiary));
-  color: var(--color-accent-600, var(--text-primary));
+  color: var(--status-accent-fg);
 }
 .type-badge.type-protection_backup {
   background: var(--color-success-50, var(--bg-tertiary));
-  color: var(--color-success-600, var(--text-primary));
+  color: var(--status-success-fg);
 }
 
 .status-badge {
   display: inline-block;
   padding: 1px 6px;
   border-radius: 8px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   white-space: nowrap;
 }
 .status-badge.status-success, .status-badge.status-completed {
   background: var(--color-success-100);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 .status-badge.status-failed, .status-badge.status-error {
   background: var(--color-danger-100);
-  color: var(--color-danger-700);
+  color: var(--status-danger-fg);
 }
 .status-badge.status-running {
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
 }
 
 .enable-toggle {
@@ -827,56 +992,13 @@ onMounted(() => {
   border-radius: 999px;
   border: 1px solid var(--border-default);
   background: var(--bg-tertiary);
-  cursor: pointer;
   font-size: 0.75rem;
   color: var(--text-tertiary);
 }
 .enable-toggle.enabled {
   background: var(--color-success-100);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
   border-color: var(--color-success-200);
-}
-.toggle-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-}
-.enable-toggle.enabled .toggle-dot {
-  background: var(--color-success-500);
-}
-
-.cell-actions {
-  display: flex;
-  gap: 4px;
-  white-space: nowrap;
-  width: 100%;
-}
-
-.table-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-.table-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-.table-btn.danger:hover {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-.table-btn.primary:hover {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
 }
 
 /* 表单 */
@@ -918,7 +1040,7 @@ onMounted(() => {
   margin: 0;
 }
 .cron-next {
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
   margin-left: 8px;
 }
 
@@ -938,13 +1060,14 @@ onMounted(() => {
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 .preset-btn:hover {
-  border-color: var(--color-primary-500, var(--color-primary));
-  color: var(--color-primary-600, var(--color-primary));
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .preset-btn.active {
-  background: var(--color-primary-500, var(--color-primary));
-  color: var(--text-inverse);
-  border-color: transparent;
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  border-color: var(--border-default);
 }
 
 .form-checkbox-label {
@@ -987,7 +1110,7 @@ onMounted(() => {
   background: var(--bg-secondary);
 }
 .container-item.selected {
-  background: var(--color-primary-50, var(--bg-tertiary));
+  background: var(--bg-selected);
 }
 .container-item input[type="checkbox"] {
   width: 16px;
@@ -1004,65 +1127,28 @@ onMounted(() => {
 }
 
 /* 执行历史 */
-.runs-list {
-  max-height: 400px;
-  overflow-y: auto;
-}
 .run-items {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .run-item {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  font-size: 0.8125rem;
+  min-height: 44px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-meta-size);
 }
 .run-time {
-  font-family: var(--font-mono, 'JetBrains Mono', monospace);
   color: var(--text-secondary);
 }
-.run-error {
-  color: var(--color-danger-600);
-  font-size: 0.75rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-}
-.run-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-  flex-shrink: 0;
-}
-.run-status-dot.dot-success, .run-status-dot.dot-completed {
-  background: var(--color-success-500);
-}
-.run-status-dot.dot-failed, .run-status-dot.dot-error {
-  background: var(--color-danger-500);
-}
-.run-status-dot.dot-running {
-  background: var(--color-primary-500, var(--color-primary));
-}
-
-.loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 60px 20px;
-  color: var(--text-tertiary);
-}
-.loading-state.small {
-  padding: 30px 20px;
-}
+.run-status { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; color: var(--text-secondary); }
+.context-empty { padding: 28px 20px; color: var(--resource-muted); font-size: var(--text-body-size); text-align: center; }
 
 @media (max-width: 768px) {
   .scheduled-tasks-workbench {

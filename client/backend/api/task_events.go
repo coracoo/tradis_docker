@@ -1,8 +1,10 @@
 package api
 
 import (
+	"database/sql"
 	"dockerpanel/backend/pkg/database"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -52,6 +54,16 @@ func streamDatabaseTaskEventsInEnvironment(c *gin.Context, environmentID, taskID
 		return
 	}
 
+	// Resolve scope/existence before committing a streaming response. A missing
+	// task is not a task that is still running, and must not hold an idle SSE.
+	if _, err := database.GetTaskInEnvironment(environmentID, taskID); err != nil {
+		status, code, message := 503, "TASK_READ_FAILED", "暂时无法读取任务"
+		if errors.Is(err, sql.ErrNoRows) {
+			status, code, message = 404, "TASK_NOT_FOUND", "任务不存在或已清理"
+		}
+		respondErrorWithCode(c, status, code, message, nil)
+		return
+	}
 	setSSEHeaders(c)
 	ctx := c.Request.Context()
 	afterSeq := sseNextIDFromLastEventID(c) - 1
@@ -76,7 +88,8 @@ func streamDatabaseTaskEventsInEnvironment(c *gin.Context, environmentID, taskID
 
 		logs, err := database.GetTaskLogsAfterInEnvironment(environmentID, taskID, afterSeq, 500)
 		if err != nil {
-			writeLine(afterSeq+1, gin.H{"type": "error", "message": "读取任务日志失败: " + err.Error(), "time": time.Now().Format(time.RFC3339)})
+			// Control errors must not consume the next persisted log cursor.
+			writeLine(afterSeq, gin.H{"type": "error", "code": "TASK_LOG_READ_FAILED", "message": "读取任务日志失败", "retryable": true})
 			return
 		}
 		for _, r := range logs {
@@ -91,11 +104,20 @@ func streamDatabaseTaskEventsInEnvironment(c *gin.Context, environmentID, taskID
 		}
 
 		t, terr := database.GetTaskInEnvironment(environmentID, taskID)
-		if terr == nil && isFinishedTaskStatus(t.Status) {
+		if terr != nil {
+			code, message, retryable := "TASK_READ_FAILED", "暂时无法读取任务", true
+			if errors.Is(terr, sql.ErrNoRows) {
+				code, message, retryable = "TASK_NOT_FOUND", "任务不存在或已清理", false
+			}
+			writeLine(afterSeq, gin.H{"type": "error", "code": code, "message": message, "retryable": retryable})
+			return
+		}
+		if isFinishedTaskStatus(t.Status) {
 			// Logs can be committed between the page read and the terminal-state
 			// read. Recheck after observing the terminal state before closing SSE.
 			tail, err := database.GetTaskLogsAfterInEnvironment(environmentID, taskID, afterSeq, 1)
 			if err != nil {
+				writeLine(afterSeq, gin.H{"type": "error", "code": "TASK_LOG_READ_FAILED", "message": "读取任务日志失败", "retryable": true})
 				return
 			}
 			if len(tail) != 0 {

@@ -34,9 +34,9 @@ defineProps({
   overflow: auto;
   scrollbar-gutter: stable;
   border: 1px solid var(--resource-line, var(--border-subtle));
-  border-radius: 14px;
-  background: var(--resource-panel, var(--bg-primary));
-  box-shadow: 0 18px 48px color-mix(in srgb, var(--text-primary) 7%, transparent);
+  border-radius: var(--panel-radius);
+  background: var(--resource-panel, var(--bg-secondary));
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
 
 .resource-context-panel-content {
@@ -84,6 +84,17 @@ defineProps({
   min-width: 0;
 }
 
+.resource-context-panel-shell :deep(.context-header-copy) {
+  flex: 1 1 auto;
+}
+
+.resource-context-panel-shell :deep(.context-header > .context-header-remark) {
+  flex: 0 1 38%;
+  width: 38%;
+  min-width: 84px;
+  margin-inline-start: auto;
+}
+
 .resource-context-panel-shell :deep(.context-header strong),
 .resource-context-panel-shell :deep(.context-header span) {
   overflow: hidden;
@@ -93,8 +104,8 @@ defineProps({
 
 .resource-context-panel-shell :deep(.context-header strong) {
   color: var(--resource-ink);
-  font-size: 0.98rem;
-  font-weight: 800;
+  font-size: var(--text-section-size);
+  font-weight: 700;
 }
 
 .resource-context-panel-shell :deep(.context-header span) {
@@ -109,9 +120,9 @@ defineProps({
   flex: 0 0 auto;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  color: var(--resource-accent-strong);
-  background: var(--resource-accent-soft);
+  border-radius: var(--control-radius);
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
 }
 
 .resource-context-panel-shell :deep(.context-actions) {
@@ -124,61 +135,88 @@ defineProps({
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.resource-context-panel-shell :deep(.detail-action) {
-  min-height: 36px;
+.resource-context-panel-shell :deep(.detail-action:not(.action-button)) {
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   min-width: 0;
   padding: 0 10px;
-  border: 1px solid var(--resource-line);
-  border-radius: 9px;
-  background: var(--resource-surface);
-  color: var(--resource-ink);
-  font-size: 0.76rem;
-  font-weight: 700;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--control-radius);
+  font-size: var(--text-body-size);
+  line-height: 20px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
-.resource-context-panel-shell :deep(.detail-action.info) {
-  border-color: var(--color-info-200);
-  background: var(--color-info-50);
-  color: var(--color-info-700);
+.resource-context-panel-shell :deep(.detail-action:where(:not(.action-button):not([data-resource-action]))) {
+  border-color: var(--action-secondary-border);
+  background: var(--action-secondary-bg);
+  color: var(--resource-ink);
 }
 
-.resource-context-panel-shell :deep(.detail-action.success) {
-  border-color: var(--color-success-200);
-  color: var(--color-success-700);
-  background: var(--color-success-50);
+.resource-context-panel-shell :deep(.detail-action.info:not(.action-button):not([data-resource-action])) {
+  color: var(--text-secondary);
 }
 
-.resource-context-panel-shell :deep(.detail-action.warning) {
-  border-color: var(--color-warning-200);
-  color: var(--color-warning-700);
-  background: var(--color-warning-50);
+.resource-context-panel-shell :deep(.detail-action.success:not(.action-button):not([data-resource-action])) {
+  border-color: transparent;
+  color: var(--action-primary-fg);
+  background: var(--action-primary-bg);
 }
 
-.resource-context-panel-shell :deep(.detail-action.danger),
-.resource-context-panel-shell :deep(.detail-action.stop) {
-  border-color: var(--color-danger-200);
-  color: var(--color-danger-600);
-  background: var(--color-danger-50);
+.resource-context-panel-shell :deep(.detail-action.warning:not(.action-button):not([data-resource-action])),
+.resource-context-panel-shell :deep(.detail-action.stop:not(.action-button):not([data-resource-action])) {
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
 }
 
-.resource-context-panel-shell :deep(.detail-action.terminal) {
-  border-color: var(--color-info-200);
-  background: var(--color-info-50);
-  color: var(--color-info-700);
+.resource-context-panel-shell :deep(.detail-action.danger:not(.action-button):not([data-resource-action])) {
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
 }
 
-.resource-context-panel-shell :deep(.detail-action:hover:not(:disabled)) {
-  transform: translateY(-1px);
-  filter: saturate(1.08);
+.resource-context-panel-shell :deep(.detail-action.terminal:not(.action-button):not([data-resource-action])) {
+  color: var(--text-secondary);
 }
 
-.resource-context-panel-shell :deep(.detail-action:disabled) {
+.resource-context-panel-shell :deep(.detail-action:hover:where(:not(:disabled):not(.action-button):not([data-resource-action]))) {
+  background: var(--action-secondary-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.resource-context-panel-shell :deep(.detail-action.success:hover:not(:disabled):not(.action-button):not([data-resource-action])) {
+  background: var(--action-primary-hover);
+  border-color: transparent;
+  color: var(--action-primary-fg);
+}
+
+.resource-context-panel-shell :deep(.detail-action.success:active:not(:disabled):not(.action-button):not([data-resource-action])) {
+  background: var(--action-primary-active);
+}
+
+.resource-context-panel-shell :deep(.detail-action.warning:hover:not(:disabled):not(.action-button):not([data-resource-action])),
+.resource-context-panel-shell :deep(.detail-action.stop:hover:not(:disabled):not(.action-button):not([data-resource-action])) {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+
+.resource-context-panel-shell :deep(.detail-action.danger:hover:not(:disabled):not(.action-button):not([data-resource-action])) {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+
+.resource-context-panel-shell :deep(.detail-action:focus-visible:not(.action-button)) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.resource-context-panel-shell :deep(.detail-action:disabled:not(.action-button)) {
   cursor: not-allowed;
   opacity: 0.45;
 }
@@ -193,18 +231,18 @@ defineProps({
 .resource-context-panel-shell :deep(.context-section) {
   box-sizing: border-box;
   min-width: 0;
-  padding: 10px;
-  border: 1px solid var(--resource-line);
-  border-radius: 10px;
-  background: var(--resource-surface);
+  padding: 12px;
+  border: 1px solid var(--resource-line, var(--border-subtle));
+  border-radius: var(--panel-radius);
+  background: var(--detail-surface, var(--bg-tertiary));
 }
 
 .resource-context-panel-shell :deep(.context-grid span),
 .resource-context-panel-shell :deep(.section-label) {
   margin: 0;
   color: var(--resource-muted);
-  font-size: 0.68rem;
-  font-weight: 800;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -214,7 +252,7 @@ defineProps({
   overflow: hidden;
   margin-top: 4px;
   color: var(--resource-ink);
-  font-size: 0.92rem;
+  font-size: var(--text-body-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -227,16 +265,16 @@ defineProps({
   list-style: none;
 }
 
-.resource-context-panel-shell :deep(.detail-lines span) {
+.resource-context-panel-shell :deep(.detail-lines > span) {
   display: flex;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
   color: var(--resource-ink);
-  font-size: 0.76rem;
+  font-size: var(--text-body-size);
 }
 
-.resource-context-panel-shell :deep(.detail-lines span) {
+.resource-context-panel-shell :deep(.detail-lines > span) {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -244,8 +282,29 @@ defineProps({
 .resource-context-panel-shell :deep(.detail-lines b) {
   flex: 0 0 auto;
   color: var(--resource-muted);
-  font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: 0.66rem;
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  font-weight: 500;
+}
+
+.resource-context-panel-shell :deep(.selected-detail .detail-lines > span) {
+  display: grid;
+  grid-template-columns: minmax(72px, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 12px;
+  min-height: 28px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  line-height: 1.5;
+}
+
+.resource-context-panel-shell :deep(.selected-detail .detail-lines > span > :last-child) {
+  min-width: 0;
+  font-size: var(--text-body-size);
 }
 
 .resource-context-panel-shell :deep(.live-log-preview.log-stream-preview) {

@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -115,13 +114,15 @@ func recordLocalEnvironmentProfileUpdated() {
 
 func withNASLibraryRoots(profile deployment.NASProfile) (deployment.NASProfile, error) {
 	roots := append([]string{}, profile.AllowedBindRoots...)
-	roots = append(roots,
+	for _, locations := range []string{
 		profile.LibraryPaths.Media,
 		profile.LibraryPaths.Novel,
 		profile.LibraryPaths.Comic,
 		profile.LibraryPaths.Music,
 		profile.LibraryPaths.Photo,
-	)
+	} {
+		roots = append(roots, deployment.SplitLibraryPaths(locations)...)
+	}
 	return deployment.ResolveProfile(profile.EnvironmentID, profile, deployment.ProfileOverrides{
 		AllowedBindRoots: roots,
 	})
@@ -253,6 +254,7 @@ func composePreflightUsedPorts(containers []types.Container, target composeOpera
 }
 
 func defaultEnvironmentPreflight(ctx context.Context, intent deployment.Intent, profile deployment.NASProfile) deployment.PreflightResult {
+	saveOnly, _ := ctx.Value(composePreflightSaveOnlyContextKey{}).(bool)
 	cli, clientErr := tradisdocker.NewDockerClient()
 	if clientErr == nil {
 		defer cli.Close()
@@ -308,22 +310,41 @@ func defaultEnvironmentPreflight(ctx context.Context, intent deployment.Intent, 
 			return exists, nil
 		},
 		ImageReachable: func(callCtx context.Context, image string) (bool, error) {
+			if saveOnly {
+				return false, deployment.ErrImageReachabilityNotProbed
+			}
 			if cli != nil {
 				if _, _, err := cli.ImageInspectWithRaw(callCtx, image); err == nil {
 					return true, nil
 				}
 			}
+			if composeCommandControlFromContext(callCtx) != nil {
+				return false, deployment.ErrImageReachabilityNotProbed
+			}
 			host := imageRegistryHost(image)
 			_, err := net.DefaultResolver.LookupHost(callCtx, host)
 			return err == nil, err
 		},
-		ComposeConfig: validateExpandedCompose,
+		ComposeConfig: func(callCtx context.Context, intent deployment.Intent, sourceDir string) error {
+			if saveOnly {
+				return nil
+			}
+			return validateExpandedCompose(callCtx, intent, sourceDir)
+		},
 	}
 	deps.PlannedConfigFiles, _ = ctx.Value(composePreflightFilesContextKey{}).(map[string]bool)
-	return deployment.Preflight(ctx, intent, profile, deps)
+	result := deployment.Preflight(ctx, intent, profile, deps)
+	if saveOnly {
+		result.Issues = append(result.Issues, deployment.PreflightIssue{
+			Code: "compose_execution_not_validated", Severity: deployment.PreflightInfo,
+			Details: map[string]any{"reason": "配置仅保存；未展开原生 Compose 引用或验证运行依赖"},
+		})
+	}
+	return result
 }
 
 type composePreflightFilesContextKey struct{}
+type composePreflightSaveOnlyContextKey struct{}
 
 func validateExpandedCompose(ctx context.Context, intent deployment.Intent, sourceDir string) error {
 	projectDir := os.TempDir()
@@ -337,10 +358,7 @@ func validateExpandedCompose(ctx context.Context, intent deployment.Intent, sour
 		"config",
 		"--quiet",
 	}
-	command := exec.CommandContext(ctx, "docker", args...)
-	command.Dir = projectDir
-	command.Stdin = strings.NewReader(intent.ComposeYAML)
-	command.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME=tradis-preflight")
+	environment := append(os.Environ(), "COMPOSE_PROJECT_NAME=tradis-preflight")
 	parameterNames := make([]string, 0, len(intent.Parameters))
 	for name := range intent.Parameters {
 		if isLikelyEnvKey(name) {
@@ -353,9 +371,20 @@ func validateExpandedCompose(ctx context.Context, intent deployment.Intent, sour
 		if value == nil {
 			continue
 		}
-		command.Env = append(command.Env, name+"="+fmt.Sprint(value))
+		environment = append(environment, name+"="+fmt.Sprint(value))
 	}
-	if _, err := command.Output(); err != nil {
+	command, cleanup, err := configuredDockerCommand(ctx, composeCommandRequest{
+		directory: projectDir, arguments: args, environment: environment, stdin: intent.ComposeYAML,
+	})
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	_, err = command.Output()
+	if failure := composeCommandFailure(ctx, err); failure != nil && composeCommandControlFromContext(ctx) != nil {
+		return failure
+	}
+	if err != nil {
 		return fmt.Errorf("%s", describeExecError(err))
 	}
 	return nil

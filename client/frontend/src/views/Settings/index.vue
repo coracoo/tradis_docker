@@ -15,6 +15,7 @@
           />
         </div>
         <div class="toolbar-right">
+          <button class="secondary-btn" :disabled="!cardLayout?.ready" @click="cardLayout?.reset()">恢复默认布局</button>
           <button class="secondary-btn" :disabled="accountBusy" @click="refreshSettingsPage">
             <DynamicIcon name="refresh" :size="16" />
             刷新
@@ -30,7 +31,7 @@
       <span>尝试搜索设置名称、功能或配置项</span>
     </div>
     <!-- 当前分类设置 -->
-    <div v-else class="settings-columns">
+    <SettingsCardLayout v-else ref="cardLayout" :sections="settingSections">
         <!-- 外观设置 -->
         <div id="appearance-settings" v-if="isSettingSectionVisible('appearance')" class="settings-card" data-setting-key="appearance">
           <div class="card-header">
@@ -41,22 +42,19 @@
           </div>
           <div class="card-body">
             <div class="form-group">
-              <label class="form-label">主题色</label>
+              <label class="form-label" for="appearance-theme">主题配色</label>
               <div class="color-theme-selector">
-                <button
-                  v-ripple
-                  v-for="theme in colorThemes" 
-                  :key="theme.id"
-                  class="color-theme-btn"
-                  :class="{ active: currentTheme === theme.id }"
-                  :style="{ '--theme-color': theme.color }"
-                  @click="setTheme(theme.id)"
-                >
-                  <span class="color-dot" :style="{ backgroundColor: theme.color }"></span>
-                  <span class="color-name">{{ theme.name }}</span>
-                </button>
+                <select id="appearance-theme" class="form-input" :value="currentTheme" @change="setTheme($event.target.value)">
+                  <option v-for="theme in colorThemes" :key="theme.id" :value="theme.id">{{ theme.name }}</option>
+                </select>
+                <div class="theme-layer-preview" aria-label="当前主题的界面层级">
+                  <span class="theme-layer theme-layer--header">顶部</span>
+                  <span class="theme-layer theme-layer--sidebar">侧栏</span>
+                  <span class="theme-layer theme-layer--panel">内容</span>
+                  <span class="theme-layer theme-layer--action">操作</span>
+                </div>
               </div>
-              <p class="form-hint">选择喜欢的主题色，改变界面整体色调</p>
+              <p class="form-hint">统一调整顶部、侧栏、内容层级与操作配色，支持浅色和暗色模式。</p>
             </div>
             <div class="form-group">
               <SwitchToggle :model-value="isDark" label="暗色模式" @update:model-value="toggleDarkMode" />
@@ -85,6 +83,16 @@
           </div>
         </div>
 
+        <div id="reference-settings" v-if="isSettingSectionVisible('references')" class="settings-card" data-setting-key="references">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="book-open" :size="18" class="card-icon" />参考资料</h3></div>
+          <div class="card-body reference-links">
+            <a href="/assets/app-icons/ATTRIBUTION.html" target="_blank" rel="noopener noreferrer"><span><strong>第三方应用图标说明</strong><small>查看随附图标的来源与许可</small></span><DynamicIcon name="external-link" :size="16" /></a>
+            <a href="https://lucide.dev/" target="_blank" rel="noopener noreferrer"><span><strong>Lucide</strong><small>界面图标与使用文档</small></span><DynamicIcon name="external-link" :size="16" /></a>
+            <a href="https://tabler.io/icons" target="_blank" rel="noopener noreferrer"><span><strong>Tabler Icons</strong><small>界面图标与使用文档</small></span><DynamicIcon name="external-link" :size="16" /></a>
+            <a href="https://github.com/material-foundation/material-color-utilities" target="_blank" rel="noopener noreferrer"><span><strong>Material Color Utilities</strong><small>主题配色规范与工具</small></span><DynamicIcon name="external-link" :size="16" /></a>
+          </div>
+        </div>
+
         <!-- 安全设置 -->
         <div id="security-settings" v-if="isSettingSectionVisible('security')" class="settings-card" data-setting-key="security">
           <div class="card-header">
@@ -100,7 +108,7 @@
               <p v-else-if="currentUserLoading" class="form-hint">正在加载当前账号...</p>
               <p v-else-if="currentUserError" class="form-hint">
                 当前账号加载失败。
-                <button type="button" class="btn btn-default" data-account-retry @click="loadCurrentUser">重试</button>
+                <ActionButton data-account-retry @click="loadCurrentUser">重试</ActionButton>
               </p>
               <input id="admin-new-username" v-model="usernameForm.newUsername" type="text" autocomplete="username" class="form-input" placeholder="新管理员账号" :disabled="!currentUsername || accountBusy" />
               <input v-model="usernameForm.currentPassword" type="password" autocomplete="current-password" aria-label="修改账号的当前密码" class="form-input mt-2" placeholder="输入当前密码确认" :disabled="!currentUsername || accountBusy" />
@@ -147,12 +155,18 @@
           </div>
         </div>
 
+        <div v-if="isSettingSectionVisible('sidebar')" id="sidebar-settings" class="settings-card" data-setting-key="sidebar">
+          <div class="card-header">
+            <h3 class="card-title"><DynamicIcon name="sidebar" :size="18" class="card-icon" />侧边栏</h3>
+          </div>
+          <div class="card-body"><SidebarVisibilitySettings /></div>
+        </div>
+
         <!-- 高级选项 -->
         <div
           v-if="isSettingSectionVisible('advanced')"
           id="advanced-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('advanced') }"
           data-setting-key="advanced"
         >
           <div class="card-header">
@@ -194,17 +208,14 @@
               </p>
               <p class="form-hint">诊断包不包含密钥、Token、项目配置或容器日志。</p>
               <div class="form-actions">
-                <button
-                  v-ripple
-                  type="button"
-                  class="btn btn-default"
-                  :class="{ 'is-loading': diagnosticExporting }"
-                  :disabled="diagnosticExporting"
+                <ActionButton
+                  class="diagnostic-export-button"
+                  :loading="diagnosticExporting"
                   @click="exportDiagnosticBundle"
                 >
                   <DynamicIcon name="download" :size="16" />
                   导出诊断包
-                </button>
+                </ActionButton>
               </div>
             </div>
           </div>
@@ -221,7 +232,8 @@
           <div class="card-body">
             <div class="form-group">
               <label class="form-label">内网服务器地址</label>
-              <input v-model="settingsForm.lanUrl" class="form-input" placeholder="http://192.168.1.100" />
+              <input v-model="settingsForm.lanUrl" class="form-input" placeholder="http://192.168.1.100" list="lan-address-candidates" />
+              <datalist id="lan-address-candidates"><option v-for="address in lanAddresses" :key="address" :value="address" /></datalist>
               <p class="form-hint">用于自动生成内网访问的容器导航链接</p>
             </div>
             <div class="form-group">
@@ -250,6 +262,26 @@
           </div>
         </div>
 
+        <section id="volume-browser-settings" v-if="isSettingSectionVisible('volumeBrowser')" class="settings-card" data-setting-key="volumeBrowser">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="folder-open" :size="18" /> 卷文件浏览器</h3></div>
+          <div class="card-body">
+            <FormField label="浏览器类型" hint="新打开的会话使用所选浏览器；使用中的卷保持只读。Dufs 使用已下载的本机镜像。">
+              <select id="volume-browser-provider" v-model="settingsForm.volumeBrowserProvider" class="form-input" :disabled="browserSettingsSaving"><option value="dufs">Dufs</option><option value="filebrowser">File Browser</option></select>
+            </FormField>
+            <div class="form-actions"><ActionButton type="primary" :loading="browserSettingsSaving" @click="saveBrowserSettings">保存浏览器配置</ActionButton></div>
+          </div>
+        </section>
+
+        <section id="navigation-maintenance-settings" v-if="isSettingSectionVisible('navigationMaintenance')" class="settings-card" data-setting-key="navigationMaintenance">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="navigation" :size="18" /> 导航自动维护</h3></div>
+          <div class="card-body">
+            <FormField label="隐藏条目保留天数" hint="隐藏的自动导航保留指定天数后删除，默认 7 天。手工导航始终保留。">
+              <input v-model.number="settingsForm.navigationHiddenRetentionDays" class="form-input" type="number" min="1" max="365" step="1" :disabled="navigationSettingsSaving" />
+            </FormField>
+            <div class="form-actions"><ActionButton type="primary" :loading="navigationSettingsSaving" @click="saveNavigationSettings">保存导航配置</ActionButton></div>
+          </div>
+        </section>
+
         <!-- NAS 部署默认值 -->
         <div
           v-if="isSettingSectionVisible('nasDefaults')"
@@ -264,53 +296,23 @@
             </h3>
           </div>
           <div class="card-body">
-            <div class="profile-identity-grid">
-              <div class="form-group">
-                <label class="form-label">默认 PUID</label>
-                <input v-model.number="deploymentPolicyForm.puid" type="number" min="0" class="form-input" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">默认 PGID</label>
-                <input v-model.number="deploymentPolicyForm.pgid" type="number" min="0" class="form-input" />
-              </div>
+            <div v-if="isFullEdition && deploymentPolicyTargets.length" class="form-group">
+              <label class="form-label">配置对象</label>
+              <select v-model="deploymentPolicyTarget" class="form-input" :disabled="deploymentPolicySaving || deploymentPolicyLoading" aria-label="部署默认值配置对象" @change="loadDeploymentPolicy">
+                <option value="local">本机 Docker</option>
+                <option v-for="target in deploymentPolicyTargets" :key="target.id" :value="target.id">{{ target.label }}</option>
+              </select>
+              <p v-if="deploymentPolicyTargetChannels.length" class="form-hint">连接方式：{{ deploymentPolicyTargetChannels.join(' · ') }}</p>
+              <p class="form-hint">为所选设备和账号设置新应用的默认部署配置。</p>
             </div>
-            <div class="form-group">
-              <label class="form-label">默认时区</label>
-              <input v-model.trim="deploymentPolicyForm.timezone" class="form-input" placeholder="Asia/Shanghai" />
-            </div>
-            <div class="nas-library-grid">
-              <div class="form-group">
-                <label class="form-label">媒体目录</label>
-                <input v-model.trim="deploymentPolicyForm.mediaPath" class="form-input" placeholder="/volume1/media" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">照片目录</label>
-                <input v-model.trim="deploymentPolicyForm.photoPath" class="form-input" placeholder="/volume1/photo" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">音乐目录</label>
-                <input v-model.trim="deploymentPolicyForm.musicPath" class="form-input" placeholder="/volume1/music" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">漫画目录</label>
-                <input v-model.trim="deploymentPolicyForm.comicPath" class="form-input" placeholder="/volume1/comic" />
-              </div>
-              <div class="form-group">
-                <label class="form-label">小说目录</label>
-                <input v-model.trim="deploymentPolicyForm.novelPath" class="form-input" placeholder="/volume1/novel" />
-              </div>
-            </div>
-            <p class="form-hint">填写宿主机上的标准媒体库目录，部署 Jellyfin 等应用时可直接复用；留空的类型不会参与目录映射。</p>
-            <div class="form-group">
-              <SwitchToggle v-model="deploymentPolicyForm.allowHost" label="自动允许 Host 网络" />
-              <p class="form-hint">只允许保留上游模板自带的 Host 网络配置，不会把所有应用改为 Host 网络</p>
-            </div>
+            <DeploymentDefaultsFields v-model="deploymentPolicyForm" :include-ports="deploymentPolicyTarget !== 'local'" :optional-identity="deploymentPolicyTarget !== 'local'" :disabled="deploymentPolicySaving || deploymentPolicyLoading || deploymentPolicyLoadedTarget !== deploymentPolicyTarget" />
             <div class="form-actions">
+              <button type="button" class="btn btn-secondary" :disabled="deploymentPolicyLoading || deploymentPolicySaving" @click="loadDeploymentPolicy">重新读取</button>
               <button
                 v-ripple
                 class="btn btn-primary"
                 :class="{ 'is-loading': deploymentPolicySaving }"
-                :disabled="deploymentPolicyLoading || deploymentPolicySaving"
+                :disabled="deploymentPolicyLoading || deploymentPolicySaving || deploymentPolicyLoadedTarget !== deploymentPolicyTarget || deploymentPolicyTarget !== 'local' && !deploymentPolicyMetadata.scope"
                 @click="saveDeploymentPolicy"
               >
                 <span v-if="deploymentPolicySaving" class="btn-spinner"></span>
@@ -324,135 +326,37 @@
           v-if="isSettingSectionVisible('remoteNodes')"
           id="remote-management-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('remoteNodes') }"
           data-setting-key="remoteNodes"
         >
           <RemoteNodesSettings :go-enabled="licenseStatus.tier === 'go'" />
         </div>
 
-        <!-- AI 助手 -->
-        <div
-          v-if="isSettingSectionVisible('ai')"
-          id="ai-settings"
-          class="settings-card"
-          data-setting-key="ai"
-        >
-          <div class="card-header">
-            <h3 class="card-title">
-              <DynamicIcon name="ai" :size="18" class="card-icon" />
-              AI 配置中心
-            </h3>
-          </div>
+        <!-- AI 配置：复用设置页的独立卡片与双栏布局 -->
+        <div v-if="isSettingSectionVisible('ai') || isSettingSectionVisible('aiModels')" id="ai-settings" class="settings-card" data-setting-key="ai">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="plug" :size="18" class="card-icon" />AI 连接</h3></div>
           <div class="card-body">
-            <details class="setting-disclosure" data-settings-group="ai-connection" open>
-              <summary class="setting-disclosure__summary">
-                <span><strong>连接与授权</strong><small>服务地址、密钥与可用模型</small></span>
-                <DynamicIcon name="chevron-down" :size="16" />
-              </summary>
-              <div class="setting-disclosure__body">
-            <div class="form-group">
-              <SwitchToggle v-model="settingsForm.aiEnabled" label="启用 AI 能力" />
-              <p class="form-hint">{{ editionSettingsCopy.aiEnabledHint }}</p>
-            </div>
-            <EditionSettingsFields v-if="isFullEdition" v-model:fields="editionFields" section="ai-connection" />
-            <div class="form-group">
-              <label class="form-label">统一 Base URL</label>
-              <input v-model="settingsForm.aiBaseUrl" class="form-input" placeholder="例如：https://api.deepseek.com/v1 / https://api.minimax.chat/v1 / https://api.moonshot.cn/v1" />
-              <p class="form-hint">后端不会自动补全版本路径；诊断会检查 /models，正式请求使用 /chat/completions</p>
-              <p class="form-hint">最终请求 URL：{{ aiFinalUrl || '-' }}</p>
-            </div>
-            <div class="form-group">
-              <label class="form-label">统一 API Key</label>
-              <input v-model="settingsForm.aiApiKey" type="password" class="form-input" placeholder="留空表示不修改" />
-              <p class="form-hint">{{ editionSettingsCopy.aiKeyHint }}</p>
-              <p class="form-hint">当前状态：{{ aiKeyStatusText }}。出于安全考虑，不会回显已保存的 Key</p>
-            </div>
-            <div class="form-group">
-              <label class="form-label">可用模型</label>
-              <div class="ai-model-fetch">
-                <button
-                  v-ripple
-                  type="button"
-                  class="btn btn-default"
-                  :class="{ 'is-loading': aiModelsLoading }"
-                  :disabled="aiModelsLoading"
-                  @click="fetchAiModels"
-                >
-                  <span v-if="aiModelsLoading" class="btn-spinner"></span>
-                  获取模型列表
-                </button>
-                <span v-if="aiModelsCache" class="form-hint">已缓存 {{ aiModelsCache.models.length }} 个模型</span>
-              </div>
-              <p v-if="aiModelsError" class="form-hint ai-models-error">{{ aiModelsError }}</p>
-              <p v-else-if="aiModelsBaseUrlMismatch" class="form-hint">当前 Base URL 与缓存来源（{{ aiModelsCache.baseUrl }}）不一致，请重新获取模型列表</p>
-              <p class="form-hint">拉取成功即表示连接正常；列表缓存在本浏览器，作为下方两个模型字段的下拉候选</p>
-            </div>
-              </div>
-            </details>
-            <details class="setting-disclosure" data-settings-group="ai-models">
-              <summary class="setting-disclosure__summary">
-                <span><strong>模型配置</strong><small>主模型、轻量模型与生成参数</small></span>
-                <DynamicIcon name="chevron-down" :size="16" />
-              </summary>
-              <div class="setting-disclosure__body">
-            <div class="form-group">
-              <label class="form-label">{{ editionSettingsCopy.aiModelLabel }}</label>
-              <SearchableSelect
-                v-model="settingsForm.aiModel"
-                :options="aiModelSelectOptions"
-                search-placeholder="搜索模型或输入自定义模型 ID..."
-                placeholder="例如：deepseek-v4-flash / MiniMAX-M3 / K2.7 / glm-5.2"
-                @select="autoSaveAiSettings"
-              />
-              <p class="form-hint">从列表中选择后立即自动保存；也可以输入列表外的模型 ID</p>
-            </div>
-            <div class="form-group">
-              <label class="form-label">轻量任务模型</label>
-              <SearchableSelect
-                v-model="settingsForm.aiUtilityModel"
-                :options="aiModelSelectOptions"
-                search-placeholder="搜索模型或输入自定义模型 ID..."
-                placeholder="留空时使用主模型"
-                clearable
-                clear-label="留空（使用主模型）"
-                @select="autoSaveAiSettings"
-              />
-              <p class="form-hint">{{ editionSettingsCopy.aiUtilityHint }}</p>
-            </div>
-            <div class="form-group">
-              <label class="form-label">推荐配置</label>
-              <div class="ai-preset-list">
-                <button
-                  v-ripple
-                  v-for="preset in aiPresets"
-                  :key="`${preset.name}-${preset.endpointLabel}`"
-                  type="button"
-                  class="ai-preset-card"
-                  @click="applyAiPreset(preset)"
-                >
-                  <span class="ai-preset-name">{{ preset.name }}</span>
-                  <span class="ai-preset-endpoint">{{ preset.endpointLabel }}</span>
-                  <span class="ai-preset-model">{{ preset.model }}</span>
-                </button>
-              </div>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Temperature</label>
-              <input v-model.number="settingsForm.aiTemperature" type="number" min="0" max="2" step="0.1" class="form-input" />
-            </div>
-            <div v-if="isFullEdition" class="form-group">
-              <label class="form-label">Max Tokens</label>
-              <input v-model.number="settingsForm.aiMaxTokens" type="number" min="256" max="16000" step="256" class="form-input" />
-              <p class="form-hint">模型默认最大输出长度，推荐 8192；不同场景会使用自己的上限</p>
-            </div>
-              </div>
-            </details>
-            <details class="setting-disclosure" data-settings-group="ai-behavior">
-              <summary class="setting-disclosure__summary">
-                <span><strong>行为与提示词</strong><small>{{ editionSettingsCopy.aiBehaviorSubtitle }}</small></span>
-                <DynamicIcon name="chevron-down" :size="16" />
-              </summary>
-              <div class="setting-disclosure__body">
+            <div class="form-group"><SwitchToggle v-model="settingsForm.aiEnabled" label="启用 AI 能力" :disabled="aiSaving" @update:model-value="saveAiEnabled" /></div>
+            <SavedAIConnections @changed="aiConnectionsRevision++" />
+          </div>
+        </div>
+        <div v-if="isFullEdition && isSettingSectionVisible('aiModels')" id="ai-models-settings" class="settings-card" data-setting-key="aiModels">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="cpu" :size="18" class="card-icon" />模型能力</h3></div>
+          <div class="card-body"><EditionSettingsFields v-model:fields="editionFields" section="ai-models" :connections-revision="aiConnectionsRevision" /></div>
+        </div>
+
+        <div v-if="isFullEdition && isSettingSectionVisible('aiSearch')" id="ai-search-settings" class="settings-card" data-setting-key="aiSearch">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="search" :size="18" class="card-icon" />外部搜索</h3></div>
+          <div class="card-body"><EditionSettingsFields v-model:fields="editionFields" section="ai-search" /></div>
+        </div>
+
+        <div v-if="isFullEdition && isSettingSectionVisible('gameTips')" id="game-tips-settings" class="settings-card" data-setting-key="gameTips">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="message-circle" :size="18" class="card-icon" />容器跑跑语聊</h3></div>
+          <div class="card-body"><EditionSettingsFields v-model:fields="editionFields" section="game-tips" /></div>
+        </div>
+
+        <div v-if="isSettingSectionVisible('aiBehavior')" id="ai-behavior-settings" class="settings-card" data-setting-key="aiBehavior">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="edit" :size="18" class="card-icon" />行为与提示词</h3></div>
+          <div class="card-body">
             <div class="form-group">
               <SwitchToggle v-model="settingsForm.aiAllowCreateCategory" label="允许 AI 创建导航分类" />
               <p class="form-hint">关闭后，AI 只能从现有分类候选中选择；开启后可创建简短、可复用的新分类</p>
@@ -468,29 +372,14 @@
               <p class="form-hint">{{ editionSettingsCopy.aiComposePromptHint }}</p>
             </div>
             <EditionSettingsFields v-if="isFullEdition" v-model:fields="editionFields" section="ai-behavior" />
-              </div>
-            </details>
-            <div class="form-actions">
-              <button v-ripple class="btn btn-primary" :class="{ 'is-loading': aiSaving }" :disabled="aiSaving || aiClearing" @click="saveAiSettings">
-                <span v-if="aiSaving" class="btn-spinner"></span>
-                保存 AI 配置
-              </button>
-              <button v-ripple class="btn btn-default" :class="{ 'is-loading': aiTesting }" :disabled="aiTesting" @click="testAiConnectivity">
-                <span v-if="aiTesting" class="btn-spinner"></span>
-                连接性测试
-              </button>
-              <button v-if="settingsForm.aiApiKeySet" v-ripple class="btn btn-danger" :class="{ 'is-loading': aiClearing }" :disabled="aiSaving || aiClearing" @click="clearAiApiKey">
-                <span v-if="aiClearing" class="btn-spinner"></span>
-                清空 Key
-              </button>
-            </div>
-            <div v-if="aiTestResult" class="alert" :class="aiTestResult.ok ? 'alert-success' : 'alert-danger'">
-              <DynamicIcon :name="aiTestResult.ok ? 'success' : 'warning'" :size="16" />
-              <div>
-                <div>{{ aiTestResult.message }}</div>
-                <div v-if="aiTestResult.detail" class="alert-detail">{{ aiTestResult.detail }}</div>
-              </div>
-            </div>
+            <div class="form-actions"><button v-ripple class="btn btn-primary" :class="{ 'is-loading': aiSaving }" :disabled="aiSaving" @click="saveAiSettings"><span v-if="aiSaving" class="btn-spinner"></span>保存行为与提示词</button><ActionButton :disabled="aiSaving" @click="resetAiBehavior">恢复默认</ActionButton></div>
+          </div>
+        </div>
+
+        <div v-if="isSettingSectionVisible('agentAuthorization')" id="agent-authorization-settings" class="settings-card" data-setting-key="agentAuthorization">
+          <div class="card-header"><h3 class="card-title"><DynamicIcon name="shield-check" :size="18" class="card-icon" />Agent 执行确认</h3></div>
+          <div class="card-body">
+            <EditionSettingsFields v-model:fields="editionFields" section="agent-authorization" />
           </div>
         </div>
 
@@ -498,95 +387,22 @@
           v-if="isSettingSectionVisible('license')"
           id="license-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('license') }"
           data-setting-key="license"
           :status="licenseStatus"
           @status-change="onLicenseStatusChange"
         />
 
-        <!-- 通知偏好 -->
-        <div
+        <NotificationPreferences
           v-if="isSettingSectionVisible('notifications')"
+          ref="notificationPreferencesRef"
           id="notification-settings"
-          class="settings-card"
           data-setting-key="notifications"
-        >
-          <div class="card-header">
-            <h3 class="card-title">
-              <DynamicIcon name="bell" :size="18" class="card-icon" />
-              通知偏好
-            </h3>
-          </div>
-          <div class="card-body">
-            <div class="form-group">
-              <label class="form-label">保留通知分类</label>
-              <div class="checkbox-grid">
-                <AnimatedCheckbox
-                  v-for="item in notificationCategoryOptions"
-                  :key="item.value"
-                  v-model="settingsForm.notificationEnabledCategories"
-                  :value="item.value"
-                  :label="item.label"
-                />
-              </div>
-              <p class="form-hint">未勾选的类型不会再产生新的通知；历史通知仍保留在数据库日志中</p>
-            </div>
-            <div class="form-actions">
-              <button
-                v-ripple
-                class="btn btn-primary"
-                :class="{ 'is-loading': notificationSaving }"
-                :disabled="notificationSaving"
-                @click="saveNotificationSettings"
-              >
-                <span v-if="notificationSaving" class="btn-spinner"></span>
-                保存通知偏好
-              </button>
-            </div>
-            <div class="notification-channels">
-              <div class="notification-channels-header">
-                <div>
-                  <label class="form-label">外部通知通道</label>
-                  <p class="form-hint">支持 Webhook、ntfy、Gotify、Bark 和 PushPlus；失败仅记录投递状态，不影响部署或备份。</p>
-                </div>
-                <button type="button" class="btn btn-default notification-add-btn" @click="openNotificationChannelDialog()">
-                  <DynamicIcon name="plus" :size="15" />
-                  添加通道
-                </button>
-              </div>
-              <div v-if="notificationChannels.length" class="notification-channel-list">
-                <div v-for="channel in notificationChannels" :key="channel.id" class="notification-channel-row">
-                  <div class="notification-channel-main">
-                    <strong>{{ channel.name }}</strong>
-                    <span>{{ notificationChannelTypeLabel(channel.type) }} · {{ notificationCategorySummary(channel.categories) }}</span>
-                  </div>
-                  <div class="notification-channel-actions">
-                    <span class="notification-channel-state" :class="{ muted: !channel.enabled }">{{ channel.enabled ? '已启用' : '已停用' }}</span>
-                    <button type="button" class="table-btn info" title="测试通知" :disabled="notificationChannelTesting === channel.id" @click="testNotificationChannel(channel)">
-                      <DynamicIcon name="send" :size="14" />
-                    </button>
-                    <button type="button" class="table-btn info" title="编辑" @click="openNotificationChannelDialog(channel)">
-                      <DynamicIcon name="edit" :size="14" />
-                    </button>
-                    <button type="button" class="table-btn info" title="投递记录" @click="openNotificationDeliveryDialog(channel)">
-                      <DynamicIcon name="list" :size="14" />
-                    </button>
-                    <button type="button" class="table-btn danger" title="删除" @click="removeNotificationChannel(channel)">
-                      <DynamicIcon name="trash-2" :size="14" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <p v-else class="form-hint notification-channel-empty">尚未配置外部通知通道。</p>
-            </div>
-          </div>
-        </div>
+        />
 
         <GitHubAppSettingsPanel
           v-if="licenseStatus.tier === 'go' && isSettingSectionVisible('github')"
           id="github-token-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('github') }"
           data-setting-key="github"
         />
 
@@ -595,13 +411,12 @@
           v-if="isSettingSectionVisible('ports')"
           id="port-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('ports') }"
           data-setting-key="ports"
         >
           <div class="card-header">
             <h3 class="card-title">
               <DynamicIcon name="network" :size="18" class="card-icon" />
-              端口管理设置
+              自动部署默认端口范围
             </h3>
           </div>
           <div class="card-body">
@@ -612,11 +427,11 @@
                 <span class="range-separator">-</span>
                 <input v-model.number="allocSettings.end" type="number" min="1024" max="65535" class="form-input" placeholder="结束端口" />
               </div>
-              <p class="form-hint">供自动部署工具调用分配接口时使用；AppStore 当前不会自动覆盖未修改的默认端口</p>
+              <p class="form-hint">自动部署需要分配端口时，从此范围选择可用端口。</p>
             </div>
             <div class="form-group">
               <SwitchToggle v-model="allocSettings.allowAutoAllocPort" label="允许自动部署工具分配端口" />
-              <p class="form-hint">开启后自动部署工具才可从上述范围分配并预留端口；端口页面不再提供无消费场景的手动预留入口</p>
+              <p class="form-hint">开启后，自动部署可使用上述范围中的空闲端口。</p>
             </div>
             <div class="form-actions">
               <button v-ripple class="btn btn-primary" :class="{ 'is-loading': allocLoading }" :disabled="allocLoading" @click="saveAllocSettings">
@@ -632,7 +447,6 @@
           v-if="isSettingSectionVisible('backup')"
           id="volume-backup-settings"
           class="settings-card"
-          :class="{ 'settings-column-start': isSettingColumnStart('backup') }"
           data-setting-key="backup"
         >
           <div class="card-header">
@@ -727,149 +541,44 @@
                 <span v-if="volumeBackupRebuilding" class="btn-spinner"></span>
                 重建备份容器
               </button>
-              <button v-ripple class="btn btn-default" @click="refreshVolumeOptions">刷新卷列表</button>
+              <ActionButton @click="refreshVolumeOptions">刷新卷列表</ActionButton>
             </div>
           </div>
         </div>
 
-    </div>
+    </SettingsCardLayout>
     </div>
   </ResourceWorkbench>
 
-  <Modal v-model:visible="notificationChannelDialogVisible" :title="editingNotificationChannel ? '编辑通知通道' : '添加通知通道'" width="520px">
-    <div class="form-group">
-      <label class="form-label">名称</label>
-      <input v-model.trim="notificationChannelForm.name" class="form-input" placeholder="例如：手机通知" />
-    </div>
-    <div class="form-group">
-      <label class="form-label">通道类型</label>
-      <select v-model="notificationChannelForm.type" class="form-input">
-        <option value="webhook">Webhook</option>
-        <option value="wecom">企业微信机器人</option>
-        <option value="ntfy">ntfy</option>
-        <option value="gotify">Gotify</option>
-        <option value="bark">Bark</option>
-        <option value="pushplus">PushPlus（微信/企业微信）</option>
-      </select>
-    </div>
-    <div class="form-group">
-      <SwitchToggle v-model="notificationChannelForm.enabled" label="启用此通道" />
-    </div>
-    <template v-if="notificationChannelForm.type === 'webhook'">
-      <div class="form-group"><label class="form-label">Webhook 地址</label><input v-model.trim="notificationChannelForm.url" class="form-input" placeholder="https://example.com/tradis" /></div>
-      <div class="form-group"><label class="form-label">签名密钥</label><input v-model="notificationChannelForm.signingSecret" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" /></div>
-    </template>
-    <template v-else-if="notificationChannelForm.type === 'wecom'">
-      <div class="form-group">
-        <label class="form-label">机器人 Key</label>
-        <input v-model="notificationChannelForm.wecomKey" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" />
-        <p class="form-hint">从完整机器人 URL 中填写 key= 后的值。</p>
-      </div>
-      <div class="form-group"><label class="form-label">服务地址（可选，默认官方）</label><input v-model.trim="notificationChannelForm.server" class="form-input" placeholder="https://qyapi.weixin.qq.com" /></div>
-    </template>
-    <template v-else-if="notificationChannelForm.type === 'ntfy'">
-      <div class="form-group"><label class="form-label">服务地址</label><input v-model.trim="notificationChannelForm.server" class="form-input" placeholder="https://ntfy.sh" /></div>
-      <div class="form-group"><label class="form-label">Topic</label><input v-model.trim="notificationChannelForm.topic" class="form-input" placeholder="tradis" /></div>
-      <div class="form-group"><label class="form-label">访问 Token</label><input v-model="notificationChannelForm.token" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" /></div>
-    </template>
-    <template v-else-if="notificationChannelForm.type === 'gotify'">
-      <div class="form-group"><label class="form-label">服务地址</label><input v-model.trim="notificationChannelForm.server" class="form-input" placeholder="https://gotify.example" /></div>
-      <div class="form-group"><label class="form-label">应用 Token</label><input v-model="notificationChannelForm.token" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" /></div>
-    </template>
-    <template v-else-if="notificationChannelForm.type === 'bark'">
-      <div class="form-group"><label class="form-label">服务地址</label><input v-model.trim="notificationChannelForm.server" class="form-input" placeholder="https://api.day.app" /></div>
-      <div class="form-group"><label class="form-label">设备密钥</label><input v-model="notificationChannelForm.deviceKey" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" /></div>
-    </template>
-    <template v-else-if="notificationChannelForm.type === 'pushplus'">
-      <div class="form-group"><label class="form-label">Token</label><input v-model="notificationChannelForm.token" type="password" class="form-input" :placeholder="notificationChannelSecretPlaceholder" /></div>
-      <div class="form-group"><label class="form-label">推送渠道（可选）</label>
-        <select v-model.trim="notificationChannelForm.pushChannel" class="form-input">
-          <option value="">微信公众号（默认）</option>
-          <option value="cp">企业微信应用</option>
-          <option value="webhook">企业微信群机器人</option>
-        </select>
-      </div>
-      <div v-if="pushPlusOptionRequired(notificationChannelForm.pushChannel)" class="form-group">
-        <label class="form-label">{{ pushPlusOptionLabel(notificationChannelForm.pushChannel) }}</label>
-        <input v-model.trim="notificationChannelForm.pushOption" class="form-input" :placeholder="pushPlusOptionLabel(notificationChannelForm.pushChannel)" />
-        <p class="form-hint">
-          <template v-if="!notificationChannelForm.pushOption">需要补充{{ pushPlusOptionLabel(notificationChannelForm.pushChannel) }}；</template>该编码在 PushPlus 个人中心维护，不是机器人 Key 或 URL。
-        </p>
-      </div>
-      <div class="form-group"><label class="form-label">服务地址（可选，默认官方）</label><input v-model.trim="notificationChannelForm.server" class="form-input" placeholder="https://www.pushplus.plus" /></div>
-    </template>
-    <div class="form-group">
-      <label class="form-label">通知分类</label>
-      <div class="checkbox-grid">
-        <AnimatedCheckbox
-          v-for="item in notificationCategoryOptions"
-          :key="item.value"
-          v-model="notificationChannelForm.categories"
-          :value="item.value"
-          :label="item.label"
-        />
-      </div>
-    </div>
-    <div v-if="editingNotificationChannel?.secretSet" class="form-group">
-      <AnimatedCheckbox v-model="notificationChannelForm.clearSecrets" label="清除已保存的密钥" />
-    </div>
-    <template #footer>
-      <button class="btn btn-default" :disabled="notificationChannelSaving" @click="notificationChannelDialogVisible = false">取消</button>
-      <button
-        class="btn btn-primary"
-        :class="{ 'is-loading': notificationChannelSaving }"
-        :disabled="notificationChannelSaving || notificationChannelSaveBlocked"
-        :title="notificationChannelSaveBlocked ? '请先补充 PushPlus 渠道编码' : ''"
-        @click="saveNotificationChannel"
-      >保存通道</button>
-    </template>
-  </Modal>
-
-  <Modal v-model:visible="notificationDeliveryDialogVisible" :title="`${notificationDeliveryChannel?.name || ''} · 投递记录`" width="680px">
-    <div v-if="notificationDeliveries.length" class="notification-delivery-list">
-      <div v-for="delivery in notificationDeliveries" :key="delivery.id" class="notification-delivery-row">
-        <div>
-          <strong>{{ notificationDeliveryStatusLabel(delivery.status) }}</strong>
-          <span>{{ notificationCategorySummary([delivery.eventCategory]) }} · {{ delivery.eventType || 'general' }} · {{ delivery.attempts }} 次尝试</span>
-          <small v-if="delivery.lastError">{{ delivery.lastError }}</small>
-        </div>
-        <time>{{ delivery.createdAt ? formatTime(delivery.createdAt) : '-' }}</time>
-      </div>
-    </div>
-    <p v-else class="form-hint">暂无投递记录。</p>
-    <template #footer><button class="btn btn-default" @click="notificationDeliveryDialogVisible = false">关闭</button></template>
-  </Modal>
 </template>
 
 <script setup>
 import { storeToRefs } from 'pinia'
-import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import SettingsCardLayout from './components/SettingsCardLayout.vue'
+import SidebarVisibilitySettings from './components/SidebarVisibilitySettings.vue'
+const cardLayout = ref(null)
 import { useRoute, useRouter } from 'vue-router'
 import auth from '@/api/auth.js'
 import system from '@/api/system.js'
 import volumes from '@/api/volumes.js'
 import settings from '@/api/settings.js'
 import Multiselect from '@/components/ui/Multiselect.vue'
-import SearchableSelect from '@/components/ui/SearchableSelect.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import ActionButton from '@/components/ui/ActionButton.vue'
 import Modal from '@/components/feedback/Modal.vue'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import SwitchToggle from '@/components/ui/SwitchToggle.vue'
-import AnimatedCheckbox from '@/components/ui/AnimatedCheckbox.vue'
+import FormField from '@/components/forms/FormField.vue'
+import DeploymentDefaultsFields from './components/DeploymentDefaultsFields.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import { useThemeStore, themes as colorThemes } from '@/stores/theme.js'
 import { useIconStore } from '@/stores/icons.js'
 import { useToast } from '@/composables/useToast.js'
 import { useUiStore } from '@/stores/ui.js'
 import { useOnboardingStore } from '@/stores/onboarding.js'
-import {
-  buildPushPlusConfig,
-  normalizePushPlusChannel,
-  pushPlusOptionLabel,
-  pushPlusOptionMissing,
-  pushPlusOptionRequired
-} from './notificationChannelForm.js'
+import NotificationPreferences from './NotificationPreferences.vue'
 import {
   SETTINGS_CATEGORY_STORAGE_KEY,
   settingCategories,
@@ -878,7 +587,8 @@ import {
   resolveSettingSectionTarget,
   resolveStoredSettingCategory
 } from './settingsSections.js'
-import { formatAIDiagnosticResult } from './aiDiagnostics.js'
+import SavedAIConnections from './SavedAIConnections.vue'
+import aiConnectionsAPI from '@/api/aiConnections.js'
 import {
   RemoteNodesSettings,
   LicenseSettingsPanel,
@@ -889,41 +599,20 @@ import {
   readEditionSettingsFields,
   getEditionServerFields,
   getEditionAiFields,
-  loadEditionLicenseStatus,
-  loadFullSettingsDependencies as loadEditionSettingsDependencies
+  loadEditionLicenseStatus
 } from '@edition/settings-dependencies'
-import {
-  readAiModelsCache,
-  writeAiModelsCache,
-  buildModelSelectOptions,
-  isCacheBaseUrlMismatch
-} from './aiModelPicker.js'
+import { normalizeAIProtocol } from './aiModelPicker.js'
 import { buildDeploymentPolicyUpdate, createDeploymentPolicyForm } from './nasProfile.js'
-import { formatTime } from '@/utils/format.js'
 
-const RECOMMENDED_AI_MAX_TOKENS = 8192
 const isFullEdition = __TRADIS_EDITION__ === 'full'
-
-let aiApi = null
-let testAI = null
-
-async function loadFullSettingsDependencies() {
-  const dependencies = await loadEditionSettingsDependencies()
-  aiApi = dependencies.aiApi
-  testAI = dependencies.testAI
-}
+let settingsDisposed = false
+onBeforeUnmount(() => { settingsDisposed = true })
 
 const toast = useToast()
 const uiStore = useUiStore()
 const onboarding = useOnboardingStore()
 const route = useRoute()
 const router = useRouter()
-
-function ensureAISettingsReady() {
-  if (aiApi && typeof testAI === 'function') return true
-  toast.error('AI 设置暂不可用，请刷新页面后重试')
-  return false
-}
 
 function onToggleOnboardingBanner(enabled) {
   if (enabled) {
@@ -968,23 +657,6 @@ function isSettingSectionVisible(key) {
   return visibleSettingSections.value.has(key)
 }
 
-function isSettingColumnStart(key) {
-  const section = settingSections.find((item) => item.key === key)
-  if (section?.column !== 'right' || !visibleSettingSections.value.has(key)) return false
-
-  const visibleLeft = settingSections.some((item) => (
-    item.column === 'left' &&
-    visibleSettingSections.value.has(item.key)
-  ))
-  if (!visibleLeft) return false
-
-  const firstVisibleRight = settingSections.find((item) => (
-    item.column === 'right' &&
-    visibleSettingSections.value.has(item.key)
-  ))
-  return firstVisibleRight?.key === key
-}
-
 function selectSettingCategory(categoryKey) {
   if (!settingCategories.some((category) => category.key === categoryKey)) return
   activeSettingCategory.value = categoryKey
@@ -1017,50 +689,6 @@ watch(activeSettingCategory, category => {
   localStorage.setItem(SETTINGS_CATEGORY_STORAGE_KEY, category)
 })
 
-const defaultNotificationCategories = ['deploy_task', 'git_task', 'navigation_task', 'volume_backup_task', 'app_protection_task', 'system']
-const notificationCategoryOptions = [
-  { value: 'deploy_task', label: '部署任务' },
-  { value: 'git_task', label: 'Git 任务' },
-  { value: 'navigation_task', label: '导航任务' },
-  { value: 'volume_backup_task', label: '卷备份任务' },
-  { value: 'app_protection_task', label: '应用保护任务' },
-  { value: 'system', label: '系统通知' }
-]
-
-const notificationChannelTypeOptions = {
-  webhook: 'Webhook',
-  wecom: '企业微信机器人',
-  ntfy: 'ntfy',
-  gotify: 'Gotify',
-  bark: 'Bark',
-  pushplus: 'PushPlus'
-}
-
-function createNotificationChannelForm(channel = null) {
-  const config = channel?.config || {}
-  const rawPushChannel = String(config.channel || '').trim()
-  return {
-    name: channel?.name || '',
-    type: channel?.type || 'webhook',
-    enabled: typeof channel?.enabled === 'boolean' ? channel.enabled : true,
-    categories: Array.isArray(channel?.categories) && channel.categories.length
-      ? [...channel.categories]
-      : [...defaultNotificationCategories],
-    url: config.url || '',
-    server: config.server || '',
-    topic: config.topic || '',
-    token: '',
-    signingSecret: '',
-    wecomKey: '',
-    deviceKey: '',
-    // 历史无效渠道值由 normalizePushPlusChannel 归一化为 webhook；
-    // 其编码语义已失效，必须重新填写，不回填。
-    pushChannel: normalizePushPlusChannel(rawPushChannel),
-    pushOption: rawPushChannel === 'cpwebhook' ? '' : (config.option || ''),
-    clearSecrets: false,
-    originalType: channel?.type || 'webhook'
-  }
-}
 
 const volumeBackupStorageTemplates = {
   s3: [
@@ -1087,7 +715,10 @@ const setIconSet = (set) => {
 }
 
 // 设置表单
+const aiConnectionsRevision = ref(0)
 const settingsForm = ref({
+  volumeBrowserProvider: 'dufs',
+  navigationHiddenRetentionDays: 7,
   lanUrl: '',
   wanUrl: '',
   appStoreCDNURL: '',
@@ -1095,6 +726,7 @@ const settingsForm = ref({
   imageUpdateIntervalMinutes: 120,
   aiEnabled: false,
   aiBaseUrl: '',
+  aiProtocol: 'openai-chat',
   aiApiKey: '',
   aiApiKeySet: false,
   aiApiKeyStored: false,
@@ -1102,7 +734,7 @@ const settingsForm = ref({
   aiModel: '',
   aiUtilityModel: '',
   aiTemperature: 0.7,
-  aiMaxTokens: RECOMMENDED_AI_MAX_TOKENS,
+  aiMaxTokens: null,
   aiAllowCreateCategory: true,
   aiNavigationPrompt: '',
   aiComposePrompt: '',
@@ -1115,7 +747,6 @@ const settingsForm = ref({
   volumeBackupVolumes: [],
   volumeBackupArchiveDir: '',
   volumeBackupMountDockerSock: true,
-  notificationEnabledCategories: [...defaultNotificationCategories]
 })
 const editionFields = ref(createEditionSettingsFields())
 const fullServiceFieldsRef = ref(null)
@@ -1144,6 +775,10 @@ const allocSettings = ref({
 const volumeOptions = ref([])
 const volumeBackupStoragePreset = ref('s3')
 const deploymentPolicyForm = ref(createDeploymentPolicyForm())
+const deploymentPolicyTarget = ref('local'), deploymentPolicyTargets = ref([]), deploymentPolicyMetadata = ref({})
+const deploymentPolicyTargetChannels = computed(() => deploymentPolicyTargets.value.find(target => target.id === deploymentPolicyTarget.value)?.channels || [])
+const deploymentPolicyLoadedTarget = ref('')
+let deploymentPolicyRequest = 0
 
 // 加载状态
 const loading = ref(false)
@@ -1154,6 +789,8 @@ const accountBusy = computed(() => pageRefreshing.value || loading.value || curr
 const advancedModeLoading = ref(false)
 const diagnosticExporting = ref(false)
 const serverLoading = ref(false)
+const browserSettingsSaving = ref(false)
+const navigationSettingsSaving = ref(false)
 const deploymentPolicyLoading = ref(false)
 const deploymentPolicySaving = ref(false)
 const isGitHubTemplateSource = computed(() => {
@@ -1172,103 +809,10 @@ const licenseStatus = ref({
   last_error: ''
 })
 const aiSaving = ref(false)
-const aiClearing = ref(false)
-const aiTesting = ref(false)
-const aiTestResult = ref(null)
-// AI 模型列表：拉取结果只缓存在浏览器 localStorage，作为模型字段的下拉候选
-const aiModelsLoading = ref(false)
-const aiModelsError = ref('')
-const aiModelsCache = ref(readAiModelsCache())
 const volumeBackupSaving = ref(false)
 const volumeBackupRebuilding = ref(false)
-const notificationSaving = ref(false)
-const notificationChannels = ref([])
-const notificationChannelDialogVisible = ref(false)
-const editingNotificationChannel = ref(null)
-const notificationChannelSaving = ref(false)
-const notificationChannelTesting = ref('')
-const notificationChannelForm = ref(createNotificationChannelForm())
-
-// cp/webhook 渠道的编码是投递硬依赖，缺失时禁止保存，避免保存出必失败的通道。
-const notificationChannelSaveBlocked = computed(() =>
-  notificationChannelForm.value.type === 'pushplus' &&
-  pushPlusOptionMissing(notificationChannelForm.value)
-)
-const notificationDeliveryDialogVisible = ref(false)
-const notificationDeliveryChannel = ref(null)
-const notificationDeliveries = ref([])
 const allocLoading = ref(false)
-
-const notificationChannelSecretPlaceholder = computed(() => (
-  editingNotificationChannel.value?.secretSet ? '留空表示保留已保存的密钥' : '可选'
-))
-
-const aiPresets = [
-  {
-    name: 'DeepSeek',
-    endpointLabel: '官方 API 端点',
-    baseURL: 'https://api.deepseek.com/v1',
-    model: 'deepseek-v4-flash',
-    temperature: 0.7,
-    maxTokens: RECOMMENDED_AI_MAX_TOKENS
-  },
-  {
-    name: 'MiniMax',
-    endpointLabel: 'TokenPlan 端点',
-    baseURL: 'https://api.minimax.chat/v1',
-    model: 'MiniMAX-M3',
-    temperature: 0.7,
-    maxTokens: RECOMMENDED_AI_MAX_TOKENS
-  },
-  {
-    name: 'Kimi',
-    endpointLabel: 'Code Plan 端点',
-    baseURL: 'https://api.moonshot.cn/v1',
-    model: 'K2.7',
-    temperature: 0.7,
-    maxTokens: RECOMMENDED_AI_MAX_TOKENS
-  },
-  {
-    name: 'GLM',
-    endpointLabel: 'Code Plan 端点',
-    baseURL: 'https://open.bigmodel.cn/api/paas/v4',
-    model: 'glm-5.2',
-    temperature: 0.7,
-    maxTokens: RECOMMENDED_AI_MAX_TOKENS
-  }
-]
-
-// AI 最终 URL
-const aiFinalUrl = computed(() => {
-  const base = (settingsForm.value.aiBaseUrl || '').trim().replace(/\/+$/, '')
-  return base ? `${base}/chat/completions` : ''
-})
-
-const aiKeyStatusText = computed(() => {
-  if (!settingsForm.value.aiApiKeySet) return '未配置'
-  const stored = settingsForm.value.aiApiKeyStored ? '数据库已保存' : '数据库未保存'
-  const source = settingsForm.value.aiApiKeySource || ''
-  if (source.startsWith('env:')) {
-    return `已配置（当前使用环境变量 ${source.replace('env:', '')}，${stored}）`
-  }
-  if (source === 'database') {
-    return '已配置（当前使用数据库保存的 Key）'
-  }
-  return `已配置（${stored}）`
-})
-
-// 主模型/轻量模型下拉候选：缓存模型 + 当前已保存值（不在缓存时也可回显）
-const aiModelSelectOptions = computed(() => (
-  buildModelSelectOptions(aiModelsCache.value?.models || [], [
-    settingsForm.value.aiModel,
-    settingsForm.value.aiUtilityModel
-  ])
-))
-
-// 表单 Base URL 与缓存来源不一致时提示重新拉取
-const aiModelsBaseUrlMismatch = computed(() => (
-  isCacheBaseUrlMismatch(aiModelsCache.value, settingsForm.value.aiBaseUrl)
-))
+const notificationPreferencesRef = ref(null)
 
 const loadLicenseStatus = async () => {
   if (!isFullEdition) return
@@ -1284,44 +828,55 @@ function onLicenseStatusChange(status) {
   licenseStatus.value = { ...licenseStatus.value, ...(status || {}) }
 }
 
-const applyAiPreset = (preset) => {
-  settingsForm.value.aiBaseUrl = preset.baseURL
-  settingsForm.value.aiModel = preset.model
-  settingsForm.value.aiUtilityModel = ''
-  settingsForm.value.aiTemperature = preset.temperature
-  settingsForm.value.aiMaxTokens = preset.maxTokens
-}
-
 // 同步高级模式到 localStorage
 const syncAdvancedModeLocal = () => {
   localStorage.setItem('advancedMode', settingsForm.value.advancedMode ? '1' : '0')
   window.dispatchEvent(new Event('advanced-mode-change'))
 }
 
+const loadDeploymentPolicyTargets = async () => {
+  if (!isFullEdition || !settings.listDeploymentDefaultTargets) return
+  try {
+    deploymentPolicyTargets.value = await settings.listDeploymentDefaultTargets() || []
+  } catch { /* Local defaults remain available without a NAS subscription. */ }
+}
+
 const loadDeploymentPolicy = async () => {
+  const target = deploymentPolicyTarget.value, ticket = ++deploymentPolicyRequest
+  deploymentPolicyMetadata.value = {}
+  deploymentPolicyLoadedTarget.value = ''
+  deploymentPolicyForm.value = createDeploymentPolicyForm({}, { scopedNAS: target !== 'local' })
   deploymentPolicyLoading.value = true
   try {
-    const response = await settings.getDeploymentDefaults()
-    deploymentPolicyForm.value = createDeploymentPolicyForm(response?.profile || {})
+    const response = await settings.getDeploymentDefaults(target)
+    if (ticket !== deploymentPolicyRequest || target !== deploymentPolicyTarget.value) return
+    deploymentPolicyMetadata.value = response || {}
+    deploymentPolicyForm.value = createDeploymentPolicyForm(response?.profile || {}, { scopedNAS: target !== 'local', defaultSuggestions: response?.defaultSuggestions })
+    deploymentPolicyLoadedTarget.value = target
   } catch (error) {
     console.error('加载 NAS 部署默认值失败:', error)
     toast.error('加载 NAS 部署默认值失败: ' + (error.message || '未知错误'))
   } finally {
-    deploymentPolicyLoading.value = false
+    if (ticket === deploymentPolicyRequest) deploymentPolicyLoading.value = false
   }
 }
 
 const saveDeploymentPolicy = async () => {
-  const payload = buildDeploymentPolicyUpdate(deploymentPolicyForm.value)
-  if (!Number.isInteger(payload.puid) || payload.puid < 0 || !Number.isInteger(payload.pgid) || payload.pgid < 0) {
+  const target = deploymentPolicyTarget.value
+  if (deploymentPolicyLoading.value || deploymentPolicySaving.value || deploymentPolicyLoadedTarget.value !== target || target !== 'local' && !deploymentPolicyMetadata.value.scope) return
+  const payload = buildDeploymentPolicyUpdate(deploymentPolicyForm.value, { includePorts: target !== 'local', omitEmptyIdentity: target !== 'local' })
+  if (target !== 'local') { payload.scope = deploymentPolicyMetadata.value.scope; payload.expectedVersion = deploymentPolicyMetadata.value.version }
+  if (['puid', 'pgid'].some(key => payload[key] !== undefined && (!Number.isInteger(payload[key]) || payload[key] < 0))) {
     toast.warning('PUID 和 PGID 必须是大于或等于 0 的整数')
     return
   }
 
   deploymentPolicySaving.value = true
   try {
-    const response = await settings.updateDeploymentDefaults(payload)
-    deploymentPolicyForm.value = createDeploymentPolicyForm(response?.profile || {})
+    const response = await settings.updateDeploymentDefaults(payload, target)
+    if (target !== deploymentPolicyTarget.value) return
+    deploymentPolicyMetadata.value = response || {}
+    deploymentPolicyForm.value = createDeploymentPolicyForm(response?.profile || {}, { scopedNAS: target !== 'local', defaultSuggestions: response?.defaultSuggestions })
     toast.success('NAS 部署默认值已保存')
   } catch (error) {
     console.error('保存 NAS 部署默认值失败:', error)
@@ -1332,10 +887,22 @@ const saveDeploymentPolicy = async () => {
 }
 
 // 加载设置
+const lanAddresses = ref([])
+async function discoverLANAddress() {
+  if (settingsForm.value.lanUrl || !settings.getLANAddresses) return
+  try {
+    const result = await settings.getLANAddresses()
+    if (settingsDisposed) return
+    lanAddresses.value = result.addresses || []
+    if (!settingsForm.value.lanUrl && result.suggested) settingsForm.value.lanUrl = result.suggested
+  } catch { /* Manual address entry remains available. */ }
+}
+
 const loadSettings = async () => {
   loading.value = true
   try {
     const res = await settings.getGlobal()
+    if (settingsDisposed) return
     if (res) {
       settingsForm.value = {
         ...settingsForm.value,
@@ -1344,8 +911,11 @@ const loadSettings = async () => {
         appStoreCDNURL: res.appStoreCDNURL || '',
         advancedMode: !!res.advancedMode,
         imageUpdateIntervalMinutes: res.imageUpdateIntervalMinutes || 120,
+        volumeBrowserProvider: res.volumeBrowserProvider === 'filebrowser' ? 'filebrowser' : 'dufs',
+        navigationHiddenRetentionDays: res.navigationHiddenRetentionDays ?? 7,
         aiEnabled: !!res.aiEnabled,
         aiBaseUrl: res.aiBaseUrl || '',
+        aiProtocol: normalizeAIProtocol(res.aiProtocol),
         aiApiKey: '',
         aiApiKeySet: !!res.aiApiKeySet,
         aiApiKeyStored: !!res.aiApiKeyStored,
@@ -1353,7 +923,7 @@ const loadSettings = async () => {
         aiModel: res.aiModel || '',
         aiUtilityModel: res.aiUtilityModel || '',
         aiTemperature: typeof res.aiTemperature === 'number' ? res.aiTemperature : 0.7,
-        aiMaxTokens: Number(res.aiMaxTokens || RECOMMENDED_AI_MAX_TOKENS),
+        aiMaxTokens: Number(res.aiMaxTokens) || null,
         aiAllowCreateCategory: typeof res.aiAllowCreateCategory === 'boolean' ? res.aiAllowCreateCategory : true,
         aiNavigationPrompt: res.aiNavigationPrompt || '',
         aiComposePrompt: res.aiComposePrompt || '',
@@ -1366,9 +936,6 @@ const loadSettings = async () => {
         volumeBackupVolumes: Array.isArray(res.volumeBackupVolumes) ? res.volumeBackupVolumes : [],
         volumeBackupArchiveDir: res.volumeBackupArchiveDir || '',
         volumeBackupMountDockerSock: typeof res.volumeBackupMountDockerSock === 'boolean' ? res.volumeBackupMountDockerSock : true,
-        notificationEnabledCategories: Array.isArray(res.notificationEnabledCategories)
-          ? res.notificationEnabledCategories
-          : [...defaultNotificationCategories]
       }
       editionFields.value = readEditionSettingsFields(res)
       
@@ -1379,6 +946,7 @@ const loadSettings = async () => {
       }
 
       syncAdvancedModeLocal()
+      void discoverLANAddress()
     }
   } catch (error) {
     console.error('加载设置失败:', error)
@@ -1540,6 +1108,23 @@ const saveServerSettings = async () => {
   }
 }
 
+async function saveBrowserSettings() {
+  if (browserSettingsSaving.value) return
+  browserSettingsSaving.value = true
+  try { await settings.saveGlobal({ volumeBrowserProvider: settingsForm.value.volumeBrowserProvider }); if (!settingsDisposed) toast.success('浏览器配置已保存') }
+  catch (error) { if (!settingsDisposed) toast.error(error.message || '保存浏览器配置失败') }
+  finally { browserSettingsSaving.value = false }
+}
+async function saveNavigationSettings() {
+  if (navigationSettingsSaving.value) return
+  const days = Number(settingsForm.value.navigationHiddenRetentionDays)
+  if (!Number.isInteger(days) || days < 1 || days > 365) { toast.warning('保留天数请填写 1 到 365 的整数'); return }
+  navigationSettingsSaving.value = true
+  try { await settings.saveGlobal({ navigationHiddenRetentionDays: days }); if (!settingsDisposed) toast.success('导航配置已保存') }
+  catch (error) { if (!settingsDisposed) toast.error(error.message || '保存导航配置失败') }
+  finally { navigationSettingsSaving.value = false }
+}
+
 // 保存端口分配设置
 const saveAllocSettings = async () => {
   if (!allocSettings.value.start || !allocSettings.value.end) {
@@ -1653,147 +1238,6 @@ const saveVolumeBackupSettings = async () => {
   }
 }
 
-const saveNotificationSettings = async () => {
-  notificationSaving.value = true
-  try {
-    await settings.saveGlobal({
-      notificationEnabledCategories: settingsForm.value.notificationEnabledCategories
-    })
-    toast.success('通知偏好已保存')
-  } catch (error) {
-    console.error('保存失败:', error)
-    toast.error('保存失败: ' + (error.message || '未知错误'))
-  } finally {
-    notificationSaving.value = false
-  }
-}
-
-const notificationChannelTypeLabel = (type) => notificationChannelTypeOptions[type] || type || '未知类型'
-
-const notificationCategorySummary = (categories) => {
-  const labels = (Array.isArray(categories) ? categories : [])
-    .map((category) => notificationCategoryOptions.find((item) => item.value === category)?.label)
-    .filter(Boolean)
-  return labels.length ? labels.join('、') : '全部分类'
-}
-
-const loadNotificationChannels = async () => {
-  try {
-    const result = await system.getNotificationChannels()
-    notificationChannels.value = Array.isArray(result) ? result : []
-  } catch (error) {
-    console.error('加载外部通知通道失败:', error)
-    toast.error('加载外部通知通道失败: ' + (error.message || '未知错误'))
-  }
-}
-
-const openNotificationChannelDialog = (channel = null) => {
-  editingNotificationChannel.value = channel
-  notificationChannelForm.value = createNotificationChannelForm(channel)
-  notificationChannelDialogVisible.value = true
-}
-
-const buildNotificationChannelPayload = () => {
-  const form = notificationChannelForm.value
-  const config = {}
-  const secrets = {}
-  if (form.type === 'webhook') {
-    config.url = form.url.trim()
-    if (form.signingSecret.trim()) secrets.signing_secret = form.signingSecret.trim()
-  } else if (form.type === 'wecom') {
-    config.server = form.server.trim()
-    if (form.wecomKey.trim()) secrets.key = form.wecomKey.trim()
-  } else if (form.type === 'ntfy') {
-    config.server = form.server.trim() || 'https://ntfy.sh'
-    config.topic = form.topic.trim()
-    if (form.token.trim()) secrets.token = form.token.trim()
-  } else if (form.type === 'gotify') {
-    config.server = form.server.trim()
-    if (form.token.trim()) secrets.token = form.token.trim()
-  } else if (form.type === 'bark') {
-    config.server = form.server.trim() || 'https://api.day.app'
-    if (form.deviceKey.trim()) secrets.device_key = form.deviceKey.trim()
-  } else if (form.type === 'pushplus') {
-    Object.assign(config, buildPushPlusConfig(form))
-    if (form.token.trim()) secrets.token = form.token.trim()
-  }
-  const payload = {
-    name: form.name.trim(),
-    type: form.type,
-    enabled: form.enabled,
-    categories: [...form.categories],
-    config,
-    clearSecrets: form.clearSecrets || (editingNotificationChannel.value && form.originalType !== form.type)
-  }
-  if (Object.keys(secrets).length) payload.secrets = secrets
-  return payload
-}
-
-const saveNotificationChannel = async () => {
-  notificationChannelSaving.value = true
-  try {
-    const payload = buildNotificationChannelPayload()
-    if (editingNotificationChannel.value) {
-      await system.updateNotificationChannel(editingNotificationChannel.value.id, payload)
-    } else {
-      await system.createNotificationChannel(payload)
-    }
-    notificationChannelDialogVisible.value = false
-    await loadNotificationChannels()
-    toast.success('通知通道已保存')
-  } catch (error) {
-    toast.error('保存通知通道失败: ' + (error.message || '未知错误'))
-  } finally {
-    notificationChannelSaving.value = false
-  }
-}
-
-const testNotificationChannel = async (channel) => {
-  notificationChannelTesting.value = channel.id
-  try {
-    await system.testNotificationChannel(channel.id)
-    toast.success('测试通知已发送')
-  } catch (error) {
-    toast.error('测试通知失败: ' + (error.message || '未知错误'))
-  } finally {
-    notificationChannelTesting.value = ''
-  }
-}
-
-const notificationDeliveryStatusLabel = (status) => ({
-  succeeded: '已送达',
-  failed: '发送失败',
-  pending: '发送中'
-}[status] || status || '未知状态')
-
-const openNotificationDeliveryDialog = async (channel) => {
-  notificationDeliveryChannel.value = channel
-  notificationDeliveries.value = []
-  notificationDeliveryDialogVisible.value = true
-  try {
-    const result = await system.getNotificationDeliveries(channel.id, { limit: 50 })
-    notificationDeliveries.value = Array.isArray(result) ? result : []
-  } catch (error) {
-    toast.error('读取投递记录失败: ' + (error.message || '未知错误'))
-  }
-}
-
-const removeNotificationChannel = async (channel) => {
-  const confirmed = await uiStore.confirm({
-    type: 'warning',
-    title: '删除通知通道',
-    message: `确定删除“${channel.name}”吗？历史投递记录会保留。`,
-    confirmText: '删除'
-  })
-  if (!confirmed) return
-  try {
-    await system.deleteNotificationChannel(channel.id)
-    await loadNotificationChannels()
-    toast.success('通知通道已删除')
-  } catch (error) {
-    toast.error('删除通知通道失败: ' + (error.message || '未知错误'))
-  }
-}
 
 // 重建卷备份容器
 const rebuildVolumeBackup = async () => {
@@ -1822,138 +1266,44 @@ const rebuildVolumeBackup = async () => {
 }
 
 // 保存 AI 设置
-const saveAiSettings = async () => {
+const saveAiEnabled = async (enabled) => {
+  if (aiSaving.value || settingsDisposed) return
+  aiSaving.value = true
+  try { await settings.saveGlobal({ aiEnabled: enabled }) }
+  catch { if (!settingsDisposed) { settingsForm.value.aiEnabled = !enabled; toast.error('保存失败，请重试') } }
+  finally { if (!settingsDisposed) aiSaving.value = false }
+}
+const resetAiBehavior = async () => {
+  if (aiSaving.value) return
   aiSaving.value = true
   try {
-    const payload = {
-      aiEnabled: settingsForm.value.aiEnabled,
-      ...getEditionAiFields(editionFields.value),
-      aiBaseUrl: settingsForm.value.aiBaseUrl,
-      aiModel: settingsForm.value.aiModel,
-      aiUtilityModel: settingsForm.value.aiUtilityModel,
-      aiTemperature: settingsForm.value.aiTemperature,
-      aiMaxTokens: settingsForm.value.aiMaxTokens,
-      aiAllowCreateCategory: settingsForm.value.aiAllowCreateCategory,
-      aiNavigationPrompt: settingsForm.value.aiNavigationPrompt,
-      aiComposePrompt: settingsForm.value.aiComposePrompt
-    }
-    if (settingsForm.value.aiApiKey !== '') {
-      payload.aiApiKey = settingsForm.value.aiApiKey
-    }
-    await settings.saveGlobal(payload)
-    settingsForm.value.aiApiKey = ''
-    const res = await settings.getGlobal()
-    settingsForm.value.aiApiKeySet = !!res?.aiApiKeySet
-    settingsForm.value.aiApiKeyStored = !!res?.aiApiKeyStored
-    settingsForm.value.aiApiKeySource = res?.aiApiKeySource || ''
-    if (typeof res?.advancedMode === 'boolean') settingsForm.value.advancedMode = res.advancedMode
-    syncAdvancedModeLocal()
-    toast.success('AI 配置已保存')
-  } catch (error) {
-    console.error('保存失败:', error)
-    toast.error('保存失败: ' + (error.message || '未知错误'))
-  } finally {
-    aiSaving.value = false
-  }
+    const defaults = await aiConnectionsAPI.behaviorDefaults()
+    if (settingsDisposed) return
+    await settings.saveGlobal(defaults)
+    if (settingsDisposed) return
+    Object.assign(settingsForm.value, {
+      aiAllowCreateCategory: defaults.aiAllowCreateCategory,
+      aiNavigationPrompt: defaults.aiNavigationPrompt,
+      aiComposePrompt: defaults.aiComposePrompt
+    })
+    if (isFullEdition) editionFields.value.aiAgentPrompt = defaults.aiAgentPrompt
+    toast.success('已恢复默认')
+  } catch { if (!settingsDisposed) toast.error('恢复失败，请重试') }
+  finally { if (!settingsDisposed) aiSaving.value = false }
 }
-
-// 模型字段从下拉选中（含自定义输入确认）后立即持久化，载荷与「保存 AI 配置」一致
-const autoSaveAiSettings = () => {
-  saveAiSettings()
-}
-
-// 清空 AI API Key
-const clearAiApiKey = async () => {
-  aiClearing.value = true
+const saveAiSettings = async () => {
+  if (aiSaving.value || settingsDisposed) return
+  aiSaving.value = true
   try {
     await settings.saveGlobal({
-      aiEnabled: settingsForm.value.aiEnabled,
-      ...getEditionAiFields(editionFields.value),
-      aiBaseUrl: settingsForm.value.aiBaseUrl,
-      aiModel: settingsForm.value.aiModel,
-      aiUtilityModel: settingsForm.value.aiUtilityModel,
-      aiTemperature: settingsForm.value.aiTemperature,
-      aiMaxTokens: settingsForm.value.aiMaxTokens,
       aiAllowCreateCategory: settingsForm.value.aiAllowCreateCategory,
       aiNavigationPrompt: settingsForm.value.aiNavigationPrompt,
       aiComposePrompt: settingsForm.value.aiComposePrompt,
-      aiApiKey: ''
+      ...getEditionAiFields(editionFields.value)
     })
-    settingsForm.value.aiApiKey = ''
-    const res = await settings.getGlobal()
-    settingsForm.value.aiApiKeySet = !!res?.aiApiKeySet
-    settingsForm.value.aiApiKeyStored = !!res?.aiApiKeyStored
-    settingsForm.value.aiApiKeySource = res?.aiApiKeySource || ''
-    syncAdvancedModeLocal()
-    toast.success('Key 已清空')
-  } catch (error) {
-    console.error('清空失败:', error)
-    toast.error('清空失败: ' + (error.message || '未知错误'))
-  } finally {
-    aiClearing.value = false
-  }
-}
-
-// 拉取 AI 提供商模型列表：使用表单当前 Base URL，API Key 留空时由后端使用已保存的 Key
-const fetchAiModels = async () => {
-  if (!ensureAISettingsReady()) return
-  aiModelsLoading.value = true
-  aiModelsError.value = ''
-  try {
-    const payload = { baseUrl: settingsForm.value.aiBaseUrl }
-    if (settingsForm.value.aiApiKey !== '') {
-      payload.apiKey = settingsForm.value.aiApiKey
-    }
-    const res = await aiApi.listModels(payload)
-    // 拉取成功才写缓存；缓存同时证明 Base URL + Key 连通
-    aiModelsCache.value = writeAiModelsCache({
-      baseUrl: settingsForm.value.aiBaseUrl,
-      models: res?.models || []
-    })
-    toast.success(`已获取 ${aiModelsCache.value.models.length} 个模型`)
-  } catch (error) {
-    // 失败时保留旧缓存，只展示错误
-    console.error('获取模型列表失败:', error)
-    aiModelsError.value = '获取模型列表失败: ' + (error.message || '未知错误')
-    toast.error(aiModelsError.value)
-  } finally {
-    aiModelsLoading.value = false
-  }
-}
-
-// 测试 AI 连接
-const testAiConnectivity = async () => {
-  if (!ensureAISettingsReady()) return
-  aiTesting.value = true
-  aiTestResult.value = null
-  try {
-    const payload = {
-      enabled: true,
-      baseUrl: settingsForm.value.aiBaseUrl,
-      model: settingsForm.value.aiUtilityModel || settingsForm.value.aiModel,
-      temperature: settingsForm.value.aiTemperature
-    }
-    if (settingsForm.value.aiApiKey !== '') {
-      payload.apiKey = settingsForm.value.aiApiKey
-    }
-    const res = await testAI(payload)
-    aiTestResult.value = formatAIDiagnosticResult(res)
-    if (aiTestResult.value.ok) {
-      toast.success(aiTestResult.value.message)
-    } else {
-      toast.warning(aiTestResult.value.message)
-    }
-  } catch (error) {
-    console.error('连接失败:', error)
-    aiTestResult.value = {
-      ok: false,
-      message: '连接失败',
-      detail: error.message || '未知错误'
-    }
-    toast.error('连接失败: ' + (error.message || '未知错误'))
-  } finally {
-    aiTesting.value = false
-  }
+    if (!settingsDisposed) toast.success('已保存')
+  } catch { if (!settingsDisposed) toast.error('保存失败，请重试') }
+  finally { if (!settingsDisposed) aiSaving.value = false }
 }
 
 function diagnosticFilename(now = new Date()) {
@@ -1989,9 +1339,10 @@ async function refreshSettingsPage() {
     await Promise.all([
       loadCurrentUser(),
       loadSettings(),
+      loadDeploymentPolicyTargets(),
       loadDeploymentPolicy(),
       refreshVolumeOptions(),
-      loadNotificationChannels()
+      notificationPreferencesRef.value?.refresh?.()
     ])
     if (isFullEdition) {
       await Promise.all([fullServiceFieldsRef.value?.refresh?.(), loadLicenseStatus()])
@@ -2005,19 +1356,14 @@ async function refreshSettingsPage() {
 onMounted(async () => {
   settingsMounted.value = true
   themeStore.init()
+  loadDeploymentPolicyTargets()
   const currentUserRequest = loadCurrentUser()
-  try {
-    await loadFullSettingsDependencies()
-  } catch (error) {
-    console.error('加载版本专属设置依赖失败:', error)
-  }
   try {
     await Promise.all([
       currentUserRequest,
       loadSettings(),
       loadDeploymentPolicy(),
       refreshVolumeOptions(),
-      loadNotificationChannels(),
       ...(isFullEdition ? [fullServiceFieldsRef.value?.refresh?.(), loadLicenseStatus()] : [])
     ])
     if (route.query?.section) await scrollSettingSectionIntoView(route.query.section)
@@ -2028,6 +1374,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.reference-links { display: grid; gap: 12px; }
+.reference-links a { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-elevated); color: var(--text-primary); text-decoration: none; }
+.reference-links a:hover { background: var(--bg-hover); border-color: var(--border-default); }
+.reference-links strong, .reference-links small { display: block; }
+.reference-links strong { font-size: var(--text-body-size); font-weight: 600; }
+.reference-links small { margin-top: 4px; font-size: var(--text-meta-size); color: var(--text-secondary); }
 .settings-workbench {
   --resource-toolbar-search-width: 360px;
   --resource-accent: var(--color-primary-500);
@@ -2045,8 +1397,7 @@ onMounted(async () => {
 
 .toolbar-right,
 .secondary-btn,
-.settings-category-tabs,
-.filter-tab {
+.settings-category-tabs {
   display: flex;
   align-items: center;
 }
@@ -2058,23 +1409,23 @@ onMounted(async () => {
 .secondary-btn {
   justify-content: center;
   gap: 7px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--action-secondary-border);
   border-radius: 9px;
-  background: var(--bg-elevated);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .secondary-btn:hover:not(:disabled) {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  border-color: var(--border-default);
+  background: var(--action-secondary-hover);
+  color: var(--text-primary);
 }
 
 .secondary-btn:disabled {
@@ -2089,39 +1440,13 @@ onMounted(async () => {
   padding: 3px;
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--bg-secondary);
   scrollbar-width: none;
 }
 
 .settings-category-tabs::-webkit-scrollbar {
   display: none;
-}
-
-.filter-tab {
-  justify-content: center;
-  min-height: 30px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out), box-shadow var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-.filter-tab:hover {
-  color: var(--text-primary);
-  background: var(--bg-elevated);
-}
-
-.filter-tab.active {
-  color: var(--color-primary-700);
-  background: var(--color-primary-100);
-  box-shadow: inset 0 0 0 1px var(--color-primary-200);
 }
 
 .settings-empty {
@@ -2141,22 +1466,11 @@ onMounted(async () => {
 
 .settings-empty strong {
   color: var(--text-primary);
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
 }
 
 .settings-empty span {
-  font-size: 0.8125rem;
-}
-
-/* 设置双栏流 */
-.settings-columns {
-  width: 100%;
-  column-count: 2;
-  column-gap: 16px;
-}
-
-.settings-column-start {
-  break-before: column;
+  font-size: var(--text-body-size);
 }
 
 /* 设置卡片 */
@@ -2171,11 +1485,12 @@ onMounted(async () => {
   overflow: hidden;
   scroll-margin-top: 8px;
   transition: border-color var(--motion-duration-quick) var(--motion-ease-out), box-shadow var(--motion-duration-quick) var(--motion-ease-out);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
 
 .settings-card:hover {
-  border-color: var(--border-default);
-  box-shadow: var(--shadow-md);
+  border-color: var(--section-border);
+  box-shadow: var(--surface-hover-shadow);
 }
 
 .card-header {
@@ -2184,22 +1499,22 @@ onMounted(async () => {
   justify-content: space-between;
   min-height: 52px;
   padding: 12px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-secondary) 72%, var(--bg-elevated));
+  border-bottom: 1px solid var(--section-border);
+  background: var(--section-surface);
 }
 
 .card-title {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 0.9375rem;
+  font-size: var(--text-section-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
 }
 
 .card-icon {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
   flex-shrink: 0;
 }
 
@@ -2248,14 +1563,14 @@ onMounted(async () => {
 }
 
 .setting-disclosure__summary strong {
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
 }
 
 .setting-disclosure__summary small {
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   font-weight: 400;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2277,155 +1592,11 @@ onMounted(async () => {
   background: var(--bg-elevated);
 }
 
-.profile-identity-grid,
-.nas-library-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.nas-library-grid {
-  margin-top: 16px;
-}
-
 .profile-textarea {
   min-height: 58px;
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
 }
 
-.notification-channels {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.notification-channels-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.notification-channels-header .form-label {
-  margin-bottom: 0;
-}
-
-.notification-add-btn {
-  flex: 0 0 auto;
-  height: 32px;
-  padding: 0 10px;
-  gap: 6px;
-  font-size: 0.8125rem;
-}
-
-.notification-channel-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.notification-channel-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  gap: 12px;
-  padding: 10px 11px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bg-secondary) 82%, transparent);
-}
-
-.notification-channel-main {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.notification-channel-main strong {
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notification-channel-main span {
-  overflow: hidden;
-  color: var(--text-tertiary);
-  font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notification-channel-actions {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 5px;
-}
-
-.notification-channel-state {
-  color: var(--color-success-600);
-  font-size: 0.75rem;
-  white-space: nowrap;
-}
-
-.notification-channel-state.muted {
-  color: var(--text-tertiary);
-}
-
-.notification-channel-empty {
-  margin-bottom: 0;
-  padding: 10px 0 0;
-}
-
-.notification-delivery-list {
-  display: grid;
-  gap: 8px;
-}
-
-.notification-delivery-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.notification-delivery-row:last-child {
-  border-bottom: 0;
-}
-
-.notification-delivery-row > div {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.notification-delivery-row strong {
-  color: var(--text-primary);
-  font-size: 0.8125rem;
-}
-
-.notification-delivery-row span,
-.notification-delivery-row small,
-.notification-delivery-row time {
-  color: var(--text-tertiary);
-  font-size: 0.75rem;
-}
-
-.notification-delivery-row small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notification-delivery-row time {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
 
 /* 表单样式 */
 .form-group {
@@ -2438,7 +1609,7 @@ onMounted(async () => {
 
 .form-label {
   display: block;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: 6px;
@@ -2446,13 +1617,14 @@ onMounted(async () => {
 
 .form-input,
 .form-textarea {
+  box-sizing: border-box;
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-primary);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
@@ -2482,26 +1654,20 @@ onMounted(async () => {
 }
 
 .form-hint {
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   margin: 6px 0 0;
 }
 
 .ai-preset-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-top: 8px;
 }
 
-.ai-model-fetch {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
 .ai-models-error {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .ai-preset-card {
@@ -2510,6 +1676,8 @@ onMounted(async () => {
   align-items: flex-start;
   gap: 4px;
   width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
@@ -2525,90 +1693,54 @@ onMounted(async () => {
 }
 
 .ai-preset-name {
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .ai-preset-endpoint {
-  font-size: 0.6875rem;
-  color: var(--color-primary-600);
+  font-size: var(--text-meta-size);
+  color: var(--status-primary-fg);
 }
 
 .ai-preset-model {
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
 }
 
-.checkbox-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.875rem;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.checkbox-label input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
+@media (max-width: 1100px) {
+  .ai-preset-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .setting-hint {
   margin: 6px 0 0;
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   line-height: 1.5;
-}
-
-.checkbox-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 14px;
 }
 
 /* 主题色选择器 */
 .color-theme-selector {
+  display: grid;
+  gap: 10px;
+}
+
+.theme-layer-preview {
   display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--control-radius);
 }
-
-.color-theme-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border: 2px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
+.theme-layer {
+  flex: 1;
+  padding: 8px 4px;
+  text-align: center;
+  font-size: var(--text-meta-size);
 }
-
-.color-theme-btn:hover {
-  border-color: var(--theme-color);
-}
-
-.color-theme-btn.active {
-  border-color: var(--theme-color);
-  background: var(--bg-elevated);
-}
-
-.color-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 2px solid var(--border-subtle);
-}
-
-.color-name {
-  font-size: 0.875rem;
-  color: var(--text-primary);
-}
+.theme-layer--header { background: var(--chrome-bg); color: var(--chrome-fg); }
+.theme-layer--sidebar { background: var(--sidebar-bg); color: var(--sidebar-ink); }
+.theme-layer--panel { background: var(--bg-elevated); color: var(--text-primary); }
+.theme-layer--action { background: var(--action-primary-bg); color: var(--action-primary-fg); }
 
 /* 图标集选择器 */
 .icon-set-selector {
@@ -2626,7 +1758,7 @@ onMounted(async () => {
   border-radius: 8px;
   background: var(--bg-secondary);
   color: var(--text-secondary);
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
@@ -2637,18 +1769,18 @@ onMounted(async () => {
 
 .icon-set-btn.active {
   border-color: var(--color-primary-500);
-  background: var(--color-primary-500-10);
+  background: var(--bg-selected);
 }
 
 .icon-preview {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .icon-set-name {
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
 }
 
@@ -2675,31 +1807,31 @@ onMounted(async () => {
   gap: 8px;
   padding: 10px 14px;
   border-radius: 8px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   margin-top: 8px;
 }
 
 .alert-warning {
   background: var(--color-warning-100);
   border: 1px solid var(--color-warning-200);
-  color: var(--color-warning-700);
+  color: var(--status-warning-fg);
 }
 
 .alert-success {
   background: var(--color-success-100);
   border: 1px solid var(--color-success-200);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 
 .alert-danger {
   background: var(--color-danger-100);
   border: 1px solid var(--color-danger-200);
-  color: var(--color-danger-700);
+  color: var(--status-danger-fg);
 }
 
 .alert-detail {
   margin-top: 4px;
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-secondary);
   word-break: break-all;
 }
@@ -2721,20 +1853,28 @@ onMounted(async () => {
   flex-wrap: wrap;
 }
 
+.form-actions.ai-settings-actions {
+  flex-direction: row;
+  flex-wrap: nowrap;
+}
+
+.ai-settings-actions .btn {
+  white-space: nowrap;
+}
+
 .btn {
   position: relative;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 38px;
+  height: var(--control-height);
   padding: 0 16px;
-  border-radius: 8px;
-  font-size: 0.875rem;
+  border-radius: var(--control-radius);
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition:
-    transform var(--motion-duration-quick) var(--motion-ease-out),
     box-shadow var(--motion-duration-quick) var(--motion-ease-out),
     background-color var(--motion-duration-quick) var(--motion-ease-out),
     border-color var(--motion-duration-quick) var(--motion-ease-out),
@@ -2743,43 +1883,43 @@ onMounted(async () => {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+
+  background: var(--action-primary-hover);
 }
 
 .btn-default {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .btn-default:hover:not(:disabled) {
-  background: var(--border-default);
+  background: var(--action-secondary-hover);
 }
 
 .btn-danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  background: transparent;
+  color: var(--status-danger-fg);
   border: 1px solid var(--color-danger-200);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: var(--color-danger-200);
+  background: var(--status-danger-bg);
 }
 
 .btn-warning {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  background: var(--bg-elevated);
+  color: var(--status-warning-fg);
   border: 1px solid var(--color-warning-200);
 }
 
 .btn-warning:hover:not(:disabled) {
-  background: var(--color-warning-200);
+  background: var(--status-warning-bg);
 }
 
 .btn:disabled {
@@ -2788,7 +1928,6 @@ onMounted(async () => {
 }
 
 .settings-page button:not(:disabled):active {
-  transform: translateY(1px) scale(0.97);
 }
 
 .btn.is-loading {
@@ -2807,8 +1946,8 @@ onMounted(async () => {
   width: 14px;
   height: 14px;
   margin-top: -7px;
-  border: 2px solid color-mix(in srgb, var(--text-inverse) 32%, transparent);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: resource-refresh-spin 0.7s linear infinite;
   pointer-events: none;
@@ -2834,16 +1973,6 @@ onMounted(async () => {
 @media (max-width: 1200px) {
   .settings-category-tabs {
     flex: 1 1 220px;
-  }
-}
-
-@media (max-width: 900px) {
-  .settings-columns {
-    column-count: 1;
-  }
-
-  .settings-column-start {
-    break-before: auto;
   }
 }
 
@@ -2874,33 +2003,26 @@ onMounted(async () => {
     flex-direction: column;
   }
 
-  .notification-channels-header,
-  .notification-channel-row {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .notification-channel-actions {
-    justify-content: flex-end;
-  }
-
-  .notification-delivery-row {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 6px;
-  }
-
   .ai-preset-list {
-    grid-template-columns: 1fr;
-  }
-
-  .profile-identity-grid,
-  .nas-library-grid {
     grid-template-columns: 1fr;
   }
 
   .btn {
     width: 100%;
   }
+
+  .ai-settings-actions {
+    gap: 6px;
+  }
+
+  .ai-settings-actions .btn {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: var(--text-meta-size);
+  }
 }
+
+.btn-primary:active:not(:disabled) { background: var(--action-primary-active); }
 </style>

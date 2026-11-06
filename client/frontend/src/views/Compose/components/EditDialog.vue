@@ -119,10 +119,11 @@
       <!-- 部署日志区域 -->
       <div class="logs-section ops-console">
         <div class="logs-header ops-console__header">
-          <DynamicIcon name="file-text" :size="14" />
+          <DynamicIcon name="logs" :size="14" />
           部署日志
+          <LogFollowControl :following="following" :has-updates="hasUpdates" @latest="jumpToLatest" />
         </div>
-        <div ref="logsContainer" class="logs-content ops-console__body">
+        <div ref="logsContainer" class="logs-content ops-console__body" @scroll.passive="onScroll">
           <div v-if="logs.length === 0" class="logs-empty">
             暂无部署日志，点击"立即部署"后将在此展示实时输出。
           </div>
@@ -168,10 +169,12 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, computed, onBeforeUnmount } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import Modal from '@/components/feedback/Modal.vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import CodeEditor from '@/components/ui/CodeEditor.vue'
+import LogFollowControl from '@/components/ui/LogFollowControl.vue'
+import { useLogFollow } from '@/composables/useLogFollow.js'
 import ComposeChangePreview from './ComposeChangePreview.vue'
 import { compose } from '@edition/api'
 import { useUiStore } from '@/stores/ui.js'
@@ -179,6 +182,7 @@ import { deploymentPreflightConfirmation } from '@/utils/deploymentPreflight.js'
 import { composeAIEnabled } from '@edition/compose-features'
 
 const props = defineProps({
+  operationScope: { type: Object, default: null },
   visible: { type: Boolean, default: false },
   isEdit: { type: Boolean, default: false },
   initialData: { type: Object, default: () => ({}) },
@@ -222,6 +226,8 @@ const pullLatest = ref(localStorage.getItem('compose_pull_latest_image') !== 'fa
 const rebuildImage = ref(localStorage.getItem('compose_rebuild_image') === 'true')
 const logs = ref([])
 const logsContainer = ref(null)
+const { following, hasUpdates, onScroll, onContentChange, jumpToLatest, reset: resetLogFollow } = useLogFollow(logsContainer)
+watch(() => logs.value.length, () => { if (props.visible) onContentChange() })
 const currentDeployTaskId = ref('')
 const previewVisible = ref(false)
 const previewApplying = ref(false)
@@ -230,6 +236,8 @@ const configPreview = ref(null)
 const envExpanded = ref(false)
 let eventSource = null
 let deploymentLogTimeout = null
+let dialogActive = true
+function isDialogActive() { return dialogActive && (props.operationScope?.isCurrent?.() ?? true) }
 const composeProjectNamePattern = /^[a-z0-9][a-z0-9_-]*$/
 
 const validProjectName = computed(() => normalizeProjectName(form.value.name))
@@ -250,6 +258,7 @@ watch(rebuildImage, (newVal) => {
 
 // 监听visible变化
 watch(() => props.visible, (newVal) => {
+  resetLogFollow()
   if (newVal) {
     editMode.value = props.isEdit
     if (props.isEdit && props.initialData) {
@@ -285,6 +294,7 @@ watch([() => form.value.name, () => props.projectRoot], ([newName, projectRoot])
 // 组件卸载时关闭 SSE 连接，避免 EventSource 和回调闭包泄漏
 // （visible watcher 只在打开时重置状态，不会在隐藏/卸载时关闭 eventSource）
 onBeforeUnmount(() => {
+  dialogActive = false
   cleanup()
 })
 
@@ -347,17 +357,21 @@ function handleBackground() {
 }
 
 async function handleAbort() {
+  if (!isDialogActive()) return
   const taskId = currentDeployTaskId.value
   if (!taskId) return
   try {
     await compose.cancelTask(taskId)
+    if (!isDialogActive()) return
     uiStore.toastInfo('已请求中止部署')
   } catch (error) {
+    if (!isDialogActive()) return
     uiStore.toastError('中止失败: ' + (error.message || '未知错误'))
   }
 }
 
 function cleanup() {
+  resetLogFollow()
   clearDeploymentLogTimeout()
   if (eventSource) {
     eventSource.close()
@@ -376,6 +390,7 @@ function clearDeploymentLogTimeout() {
 }
 
 function connectTaskLogs(taskId, successMessage) {
+  if (!isDialogActive()) return Promise.resolve()
   return new Promise((resolve, reject) => {
     const url = compose.getTaskEventsUrl(taskId)
 
@@ -385,6 +400,7 @@ function connectTaskLogs(taskId, successMessage) {
 
     eventSource = new EventSource(url)
     eventSource.onmessage = (event) => {
+      if (!isDialogActive()) return
       try {
         const data = JSON.parse(event.data || '{}')
         const type = String(data.type || 'info').toLowerCase()
@@ -411,16 +427,12 @@ function connectTaskLogs(taskId, successMessage) {
         if (message) {
           logs.value.push({ type, message })
         }
-        nextTick(() => {
-          if (logsContainer.value) {
-            logsContainer.value.scrollTop = logsContainer.value.scrollHeight
-          }
-        })
       } catch {
         logs.value.push({ type: 'info', message: String(event.data || '') })
       }
     }
     eventSource.onerror = () => {
+      if (!isDialogActive()) return
       eventSource?.close()
       eventSource = null
       reject(new Error('任务日志连接失败'))
@@ -429,6 +441,7 @@ function connectTaskLogs(taskId, successMessage) {
 }
 
 async function requestConfigPreview(action) {
+  if (!isDialogActive()) return
   const projectName = validateProjectForm()
   if (!projectName) return
 
@@ -438,17 +451,21 @@ async function requestConfigPreview(action) {
       yaml: form.value.yaml,
       env: String(form.value.env || '')
     })
-    if (!preview?.hasChanges) {
-      uiStore.toastInfo('配置未发生变化')
-      return
-    }
+    if (!isDialogActive()) return
     pendingAction.value = action
     configPreview.value = preview
+    if (!preview?.hasChanges) {
+      await confirmConfigChanges()
+      return
+    }
     previewVisible.value = true
   } catch (error) {
-    uiStore.toastError('预览失败: ' + (error.message || '未知错误'))
+    if (!isDialogActive()) return
+    const message = '预览失败: ' + (error.message || '未知错误')
+    logs.value.push({ type: 'error', message })
+    uiStore.toastError(message)
   } finally {
-    saving.value = false
+    if (isDialogActive()) saving.value = false
   }
 }
 
@@ -467,6 +484,7 @@ function cancelConfigPreview() {
 }
 
 async function confirmConfigChanges() {
+  if (!isDialogActive()) return
   const projectName = validateProjectForm()
   if (!projectName || !configPreview.value?.baseHash) return
 
@@ -474,66 +492,75 @@ async function confirmConfigChanges() {
   previewApplying.value = true
   saving.value = true
   try {
-    const result = await compose.applyConfig(projectName, {
+    await compose.applyConfig(projectName, {
       yaml: form.value.yaml,
       env: String(form.value.env || ''),
       baseHash: configPreview.value.baseHash
     })
+    if (!isDialogActive()) return
     previewVisible.value = false
     configPreview.value = null
-    if (!result?.changed) {
-      uiStore.toastInfo(result?.message || '配置未发生变化')
-      return
-    }
     if (action === 'save') {
       emit('saved')
       handleClose()
       return
     }
   } catch (error) {
-    uiStore.toastError('保存失败: ' + (error.message || '未知错误'))
+    if (!isDialogActive()) return
+    const message = '保存失败: ' + (error.message || '未知错误')
+    logs.value.push({ type: 'error', message })
+    uiStore.toastError(message)
     previewVisible.value = false
     configPreview.value = null
     return
   } finally {
-    saving.value = false
-    previewApplying.value = false
+    if (isDialogActive()) {
+      saving.value = false
+      previewApplying.value = false
+    }
   }
 
   await deployEditedProject(projectName)
 }
 
 async function deployEditedProject(projectName) {
+  if (!isDialogActive()) return
   deploying.value = true
+  resetLogFollow()
   logs.value = []
 
   try {
     const res = pullLatest.value || rebuildImage.value
-      ? await compose.updateTask(projectName, { pull: pullLatest.value, rebuild: rebuildImage.value })
+      ? await compose.updateTask(projectName, { pull: pullLatest.value, rebuild: rebuildImage.value, autoStart: true })
       : await compose.startTask(projectName)
+    if (!isDialogActive()) return
     const taskId = String(res?.taskId || '')
     if (!taskId) throw new Error('未获取到任务ID')
     currentDeployTaskId.value = taskId
     emit('task-started', { name: projectName, taskId })
     await connectTaskLogs(taskId, `项目 ${projectName} 已重新部署，新配置已生效`)
+    if (!isDialogActive()) return
 
     setTimeout(() => {
+      if (!isDialogActive()) return
       emit('deployed')
       handleClose()
     }, 1500)
   } catch (error) {
+    if (!isDialogActive()) return
     if (error?.canceled) {
       uiStore.toastInfo('部署已中止')
     } else {
       uiStore.toastError('部署失败: ' + (error.message || '未知错误'))
     }
   } finally {
-    deploying.value = false
+    if (isDialogActive()) deploying.value = false
   }
 }
 
 // 部署（新建模式）
 async function handleDeploy() {
+  if (!isDialogActive()) return
   const projectName = validateProjectForm({ checkDuplicate: true })
   if (!projectName) return
   
@@ -547,6 +574,7 @@ async function handleDeploy() {
   }
   
   deploying.value = true
+  resetLogFollow()
   logs.value = []
   
   if (eventSource) {
@@ -569,6 +597,7 @@ async function handleDeploy() {
       // The target Agent resolves its own project path and conflict state. A
       // replacement remains an explicit browser confirmation before apply.
       const preflight = await compose.preflightDeployment({ ...request, replace: true })
+      if (!isDialogActive()) return
       if (preflight?.requires_confirmation && !window.confirm(deploymentPreflightConfirmation(preflight))) {
         deploying.value = false
         return
@@ -582,6 +611,7 @@ async function handleDeploy() {
     } else {
       res = await compose.deployTask(request)
     }
+    if (!isDialogActive()) return
     
     const taskId = res?.taskId
     if (!taskId) {
@@ -601,18 +631,13 @@ async function handleDeploy() {
     eventSource = new EventSource(url)
     
     eventSource.onmessage = (event) => {
+      if (!isDialogActive()) return
       try {
         const data = JSON.parse(event.data)
         const type = String(data.type || 'info').toLowerCase()
         const message = String(data.message || '')
         
         logs.value.push({ type, message })
-        
-        nextTick(() => {
-          if (logsContainer.value) {
-            logsContainer.value.scrollTop = logsContainer.value.scrollHeight
-          }
-        })
         
         if (type === 'result') {
           const status = String(data.status || '').toLowerCase()
@@ -621,6 +646,7 @@ async function handleDeploy() {
             clearDeploymentLogTimeout()
             eventSource.close()
             setTimeout(() => {
+              if (!isDialogActive()) return
               emit('deployed')
               handleClose()
             }, 1000)
@@ -643,6 +669,7 @@ async function handleDeploy() {
     }
     
     eventSource.onerror = () => {
+      if (!isDialogActive()) return
       deploying.value = false
       clearDeploymentLogTimeout()
       eventSource.close()
@@ -651,6 +678,7 @@ async function handleDeploy() {
     // 超时处理
     const activeEventSource = eventSource
     deploymentLogTimeout = setTimeout(() => {
+      if (!isDialogActive()) return
       deploymentLogTimeout = null
       if (eventSource !== activeEventSource) return
       if (deploying.value) {
@@ -665,6 +693,7 @@ async function handleDeploy() {
     }, 600000)
     
   } catch (error) {
+    if (!isDialogActive()) return
     deploying.value = false
     logs.value.push({
       type: 'error',
@@ -710,10 +739,11 @@ defineExpose({
 }
 
 .logs-header {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 10px 84px 10px 12px;
   background: color-mix(in srgb, var(--bg-secondary) 76%, var(--bg-elevated));
   border-bottom: 1px solid var(--border-subtle);
   font-size: 0.8125rem;
@@ -728,6 +758,13 @@ defineExpose({
   max-height: 500px;
 }
 
+.logs-header .log-follow-control {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+}
+
 .logs-empty {
   color: var(--text-tertiary);
   text-align: center;
@@ -737,18 +774,19 @@ defineExpose({
 .log-line {
   margin-bottom: 2px;
   word-break: break-all;
+  white-space: pre-wrap;
 }
 
 .log-line.error {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .log-line.warning {
-  color: var(--color-warning-500);
+  color: var(--status-warning-fg);
 }
 
 .log-line.success {
-  color: var(--color-success-500);
+  color: var(--status-success-fg);
 }
 
 .edit-form {
@@ -773,7 +811,7 @@ defineExpose({
 }
 
 .form-label .required {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .path-hint {
@@ -826,9 +864,9 @@ defineExpose({
 
 .env-panel-toggle:hover,
 .env-panel-toggle.active {
-  border-color: var(--color-primary-500);
-  color: var(--color-primary-600);
-  background: var(--color-primary-50);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
 }
 
 .env-panel {
@@ -898,7 +936,7 @@ defineExpose({
 
 .project-name-error {
   margin: 0;
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
   font-size: 0.75rem;
   line-height: 1.4;
 }
@@ -959,7 +997,7 @@ defineExpose({
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-default);
@@ -977,34 +1015,36 @@ defineExpose({
 }
 
 .action-btn.primary {
-  background: var(--color-primary-500);
-  border-color: var(--color-primary-600);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .action-btn.primary:hover {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
 }
 
+.action-btn.primary:active { background: var(--action-primary-active); }
+
 .action-btn.secondary {
-  background: var(--bg-elevated);
+  background: var(--action-secondary-bg);
   color: var(--text-secondary);
 }
 
 .action-btn.secondary:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   color: var(--text-primary);
 }
 
 .action-btn.danger {
-  border-color: #e3c3b3;
-  color: #b0705c;
+  border-color: var(--border-default);
+  color: var(--status-danger-fg);
 }
 
 .action-btn.danger:hover {
-  background: #f6e8e0;
-  border-color: #ddbbaa;
-  color: #9c5f4c;
+  background: var(--status-danger-bg);
+  border-color: var(--color-danger-200);
+  color: var(--status-danger-fg);
 }
 
 .action-btn:disabled {

@@ -2,8 +2,14 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export const COMMUNITY_BUILD_FORBIDDEN_TOKENS = Object.freeze([
+  '/game/runner/',
+  '/game/tips',
   '/ai/agent',
+  '/ai/search-settings',
+  '/ai/search-test',
   '/nas-store',
+  '/nas-butler',
+  '/project-migrations',
   '/nas/list',
   '/api/nas/',
   '/api/license',
@@ -11,6 +17,8 @@ export const COMMUNITY_BUILD_FORBIDDEN_TOKENS = Object.freeze([
   '/api/self-update',
   '/settings/version-status',
   '/settings/version-check',
+  '/settings/agent-authorization',
+  '/settings/agent-network',
   '/ai-agent',
   '/github-apps',
   '/tutorials/cache',

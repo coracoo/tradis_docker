@@ -1,0 +1,16 @@
+# Public build input. Build with repository root as context. This image must be
+# inspected and pinned by immutable sha256 image ID before TRADIS can use it.
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+WORKDIR /build
+COPY client/backend/go.mod client/backend/go.sum ./
+COPY client/backend/pkg/storageprobe ./pkg/storageprobe
+COPY client/backend/cmd/tradis-storage-probe ./cmd/tradis-storage-probe
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /tradis-storage-probe ./cmd/tradis-storage-probe
+
+FROM scratch
+LABEL io.tradis.storage-probe.protocol="1"
+COPY --from=build /tradis-storage-probe /tradis-storage-probe
+USER 65534:65534
+ENTRYPOINT ["/tradis-storage-probe"]

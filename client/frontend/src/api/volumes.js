@@ -24,17 +24,17 @@ export const createVolume = (data) => {
  * @param {Object} options - 删除选项
  * @returns {Promise}
  */
-export const removeVolume = (name, options = {}) => {
+export const removeVolume = (name, options = {}, requestOptions = {}) => {
   const query = options.force ? '?force=true' : ''
-  return del(`/volumes/${encodeURIComponent(name)}${query}`)
+  return del(`/volumes/${encodeURIComponent(name)}${query}`, requestOptions)
 }
 
 /**
  * 清理未使用的卷
  * @returns {Promise}
  */
-export const pruneVolumes = () => {
-  return post('/volumes/prune')
+export const pruneVolumes = (options = {}) => {
+  return post('/volumes/prune', {}, options)
 }
 
 /**
@@ -42,8 +42,8 @@ export const pruneVolumes = () => {
  * @param {string} name - 卷名称
  * @returns {Promise<{sessionId: string, url: string, readOnly: boolean}>} 会话信息
  */
-export const browseVolumeStart = (name) => {
-  return post(`/volumes/${encodeURIComponent(name)}/browse/start`)
+export const browseVolumeStart = (name, options = {}) => {
+  return post(`/volumes/${encodeURIComponent(name)}/browse/start`, {}, { timeout: 35000, ...options })
 }
 
 /**
@@ -51,8 +51,8 @@ export const browseVolumeStart = (name) => {
  * @param {string} sessionId - 浏览会话 ID
  * @returns {Promise}
  */
-export const browseVolumeClose = (sessionId) => {
-  return post(`/volumes/browse/${encodeURIComponent(sessionId)}/close`)
+export const browseVolumeClose = (sessionId, options = {}) => {
+  return post(`/volumes/browse/${encodeURIComponent(sessionId)}/close`, {}, { timeout: 10000, ...options })
 }
 
 // 默认导出

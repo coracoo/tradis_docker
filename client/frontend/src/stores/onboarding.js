@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import settingsApi from '@/api/settings.js'
-import { tourSteps } from '@/components/onboarding/tourSteps.js'
+import { tourSteps, TOUR_VERSION, TOUR_STEP_IDS, LEGACY_TOUR_STEP_IDS } from '@/components/onboarding/tourSteps.js'
 
 const KV_KEY = 'onboarding_tour'
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = TOUR_VERSION
 
 function emptyPersisted() {
   return {
@@ -21,12 +21,15 @@ function normalizePersisted(input) {
   const completedSteps = Array.isArray(value.completedSteps)
     ? value.completedSteps.filter(item => typeof item === 'string')
     : []
+  const savedIndex = Number.isFinite(Number(value.stepIndex)) ? Math.max(0, Math.floor(Number(value.stepIndex))) : 0
+  const previousStepIDs = Number(value.version || 1) < 2 ? LEGACY_TOUR_STEP_IDS : TOUR_STEP_IDS
+  const currentStepID = previousStepIDs[Math.min(savedIndex, previousStepIDs.length - 1)]
   return {
     version: SCHEMA_VERSION,
     dismissed: Boolean(value.dismissed),
     completed: Boolean(value.completed),
     completedSteps,
-    stepIndex: Number(value.stepIndex) || 0
+    stepIndex: Math.max(0, TOUR_STEP_IDS.indexOf(currentStepID))
   }
 }
 
@@ -60,6 +63,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
 
   async function syncPersist() {
+    persisted.value = { ...persisted.value, stepIndex: stepIndex.value, version: SCHEMA_VERSION }
     try {
       await settingsApi.setKVSetting(KV_KEY, JSON.stringify({
         ...persisted.value,
@@ -129,6 +133,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   function finish() {
     if (currentStep.value) markCompleted(currentStep.value.id)
     active.value = false
+    stepIndex.value = 0
     persisted.value = {
       ...persisted.value,
       completed: true,

@@ -2,6 +2,8 @@
 import { get, post, buildApiUrl } from '../utils/request.js'
 import { resolveEnvironmentId } from '@edition/current-environment'
 
+export const getAppStorePlatform = (environmentId) => get('/appstore/platform', {}, { environmentId })
+
 const APPSTORE_MODE_LABELS = {
   'cdn+origin': 'CDN + 源站',
   cdn: '仅 CDN',

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"dockerpanel/backend/pkg/logging"
 	"fmt"
@@ -8,14 +9,54 @@ import (
 )
 
 type Registry struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Username  string `json:"username,omitempty"`
-	Password  string `json:"password,omitempty"`
-	IsDefault bool   `json:"is_default"`
-	CreatedAt string `json:"created_at"` // 改为 string 类型
-	UpdatedAt string `json:"updated_at"` // 改为 string 类型
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	URL           string `json:"url"`
+	Username      string `json:"username,omitempty"`
+	Password      string `json:"password,omitempty"`
+	PasswordSet   bool   `json:"passwordSet,omitempty"`
+	ClearPassword bool   `json:"clearPassword,omitempty"`
+	IsDefault     bool   `json:"is_default"`
+	CreatedAt     string `json:"created_at"` // 改为 string 类型
+	UpdatedAt     string `json:"updated_at"` // 改为 string 类型
+}
+
+// ReplaceRegistries replaces one settings snapshot atomically. Empty passwords
+// preserve existing credentials for the same registry and account.
+func ReplaceRegistries(ctx context.Context, registries []Registry) error {
+	if db == nil {
+		return fmt.Errorf("数据库连接未初始化")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i := range registries {
+		r := &registries[i]
+		if r.Password == "" && !r.ClearPassword {
+			err := tx.QueryRowContext(ctx, "SELECT password FROM registries WHERE url = ? AND username = ?", r.URL, r.Username).Scan(&r.Password)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM registries"); err != nil {
+		return err
+	}
+	now := time.Now().In(chinaLocation).Format(time.RFC3339)
+	for _, r := range registries {
+		if r.URL == "" {
+			return fmt.Errorf("注册表 URL 不能为空")
+		}
+		if r.ClearPassword {
+			r.Password = ""
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO registries (name,url,username,password,is_default,created_at,updated_at) VALUES (?,?,?,?,?,?,?)`, r.Name, r.URL, r.Username, r.Password, boolToInt(r.IsDefault), now, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // 添加清除注册表的函数

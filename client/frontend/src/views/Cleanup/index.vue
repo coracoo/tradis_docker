@@ -5,10 +5,10 @@
         <article class="rail-card tone-primary">
           <span class="rail-icon"><DynamicIcon name="disk" :size="18" /></span>
           <div class="rail-copy">
-            <strong>{{ formatKnownBytes(evaluation.summary.knownReclaimableBytes) }}</strong>
-            <span>预计可释放</span>
+            <strong>{{ reclaimableSizeText }}</strong>
+            <span>资源大小估算</span>
           </div>
-          <small>{{ evaluation.summary.unknownSizeCount ? `另有 ${evaluation.summary.unknownSizeCount} 项容量未知` : '基于当前 Docker 使用情况' }}</small>
+          <small>{{ evaluation.summary.unknownSizeCount ? `另有 ${evaluation.summary.unknownSizeCount} 项容量未知` : '镜像含共享层，实际释放量以清理结果为准' }}</small>
         </article>
         <article class="rail-card tone-info">
           <span class="rail-icon"><DynamicIcon name="search" :size="18" /></span>
@@ -46,9 +46,9 @@
             placeholder="搜索清理候选..."
           />
           <SegmentedTabs
-            v-model="riskFilter"
-            :options="riskFilters"
-            aria-label="风险筛选"
+            v-model="recommendationFilter"
+            :options="recommendationFilters"
+            aria-label="清理建议筛选"
             compact
           />
         </div>
@@ -66,7 +66,7 @@
           <button
             v-ripple
             type="button"
-            class="primary-btn cleanup-submit"
+            class="secondary-btn cleanup-submit"
             data-action="cleanup"
             :disabled="selectedItems.length === 0 || taskRunning || loading"
             @click="requestCleanup"
@@ -105,13 +105,13 @@
           <span>{{ error }}</span>
         </div>
 
-        <div v-if="evaluating && !evaluation.categories.length" class="cleanup-empty-state">
+        <div v-if="evaluating && !filteredCategories.length && !evaluation.summary.candidateCount" class="cleanup-empty-state">
           <DynamicIcon name="refresh" :size="24" class="is-spinning" />
           <span>正在评估 Docker 空间...</span>
         </div>
         <div v-else-if="!filteredCategories.length" class="cleanup-empty-state">
           <DynamicIcon name="check" :size="24" />
-          <span>{{ evaluation.summary.candidateCount ? '没有符合筛选条件的候选' : '当前没有可清理项目' }}</span>
+          <span>{{ evaluation.summary.candidateCount ? '没有符合筛选条件的候选' : evaluationComplete ? '当前没有可清理项目' : '评估尚未完成，请重新评估' }}</span>
         </div>
 
         <section
@@ -142,7 +142,7 @@
             >
               <DynamicIcon :name="categorySelectionIcon(category)" :size="14" />
             </button>
-            <span class="category-kind" :class="`risk-${category.risk}`">
+            <span class="category-kind" :class="`category-${category.key}`">
               <DynamicIcon :name="categoryIcon(category.key)" :size="17" />
             </span>
             <div class="category-heading">
@@ -150,8 +150,9 @@
               <span>{{ category.count ?? category.items.length }} 项</span>
             </div>
             <StatusBadge
-              :status="riskStatus(category.risk)"
-              :label="riskLabel(category.risk)"
+              :status="recommendationStatus(category.recommendation)"
+              :label="recommendationLabel(category.recommendation)"
+              :title="category.recommendationReason"
               variant="minimal"
             />
             <span class="category-size">{{ formatCategorySize(category) }}</span>
@@ -176,7 +177,7 @@
                 <strong>{{ item.name }}</strong>
                 <small>{{ item.detail || item.id }}</small>
               </span>
-              <span class="cleanup-item-size">{{ formatItemSize(item) }}</span>
+              <span class="cleanup-item-size" :title="sizeSampleTitle(item)">{{ formatItemSize(item) }}{{ item.sizeStale && item.sizeState === 'known' ? '（历史）' : '' }}</span>
             </button>
           </div>
         </section>
@@ -208,17 +209,17 @@ import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench
 import { formatBytes, formatTimeTwoLines } from '@/utils/format.js'
 import { useCleanupPage } from './useCleanupPage.js'
 
-const riskFilters = [
-  { value: 'all', label: '全部风险' },
-  { value: 'low', label: '低风险' },
-  { value: 'medium', label: '中风险' },
-  { value: 'high', label: '高风险' }
+const recommendationFilters = [
+  { value: 'all', label: '全部建议' },
+  { value: 'clean', label: '建议清理' },
+  { value: 'optional', label: '可选清理' },
+  { value: 'keep', label: '建议保留' }
 ]
 
 const {
   evaluation,
   query,
-  riskFilter,
+  recommendationFilter,
   filteredCategories,
   selectedKeys,
   selectedItems,
@@ -230,6 +231,7 @@ const {
   taskRunning,
   loading,
   evaluating,
+  evaluationComplete,
   error,
   initialize,
   loadEvaluation,
@@ -238,8 +240,15 @@ const {
   submitCleanup
 } = useCleanupPage()
 
-const collapsedCategories = ref(new Set())
+const expandedCategories = ref(new Set(['build_cache', 'dangling_image']))
 const showHighRiskConfirm = ref(false)
+
+const reclaimableSizeText = computed(() => {
+  const knownBytes = evaluation.value.summary.knownReclaimableBytes
+  const items = evaluation.value.categories.flatMap(category => category.items)
+  if (knownBytes > 0 || items.some(item => item.sizeState === 'known')) return formatKnownBytes(knownBytes)
+  return evaluationComplete.value && evaluation.value.summary.candidateCount === 0 ? '0 B' : '待统计'
+})
 
 const selectedSizeText = computed(() => {
   const known = formatKnownBytes(selectedKnownBytes.value)
@@ -279,14 +288,14 @@ const taskStatusIcon = computed(() => (
 onMounted(() => initialize())
 
 function isCategoryExpanded(key) {
-  return !collapsedCategories.value.has(key)
+  return expandedCategories.value.has(key)
 }
 
 function toggleExpanded(key) {
-  const next = new Set(collapsedCategories.value)
+  const next = new Set(expandedCategories.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
-  collapsedCategories.value = next
+  expandedCategories.value = next
 }
 
 function categorySelectionState(category) {
@@ -315,12 +324,12 @@ function categoryIcon(key) {
   }[key] || 'brush'
 }
 
-function riskLabel(risk) {
-  return { low: '低风险', medium: '中风险', high: '高风险' }[risk] || '未知风险'
+function recommendationLabel(recommendation) {
+  return { clean: '建议清理', optional: '可选清理', keep: '建议保留' }[recommendation] || '建议保留'
 }
 
-function riskStatus(risk) {
-  return { low: 'success', medium: 'warning', high: 'error' }[risk] || 'unknown'
+function recommendationStatus(recommendation) {
+  return { clean: 'success', optional: 'warning', keep: 'default' }[recommendation] || 'default'
 }
 
 function formatKnownBytes(bytes) {
@@ -332,6 +341,11 @@ function formatItemSize(item) {
   if (item.sizeState === 'unknown') return '未知'
   if (item.sizeState === 'not_applicable') return '不适用'
   return formatKnownBytes(item.sizeBytes)
+}
+
+function sizeSampleTitle(item) {
+  if (!item.sizeObservedAt || !(Date.parse(item.sizeObservedAt) > 0)) return item.sizeState === 'unknown' ? '尚未取得有效容量样本' : ''
+  return `${item.sizeStale ? '历史样本' : '容量样本'} · ${new Date(item.sizeObservedAt).toLocaleString('zh-CN')}；实际释放空间以清理结果为准`
 }
 
 function formatCategorySize(category) {
@@ -386,19 +400,22 @@ async function runCleanup(confirmHighRisk) {
   --cleanup-row-height: 56px;
 }
 
+.cleanup-submit { color: var(--status-danger-fg); }
+.cleanup-submit:hover:not(:disabled) { color: var(--status-danger-fg); background: var(--status-danger-bg); }
+
 .cleanup-summary-rail .tone-primary .rail-icon {
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
 }
 
 .cleanup-summary-rail .tone-info .rail-icon {
   background: var(--color-info-100);
-  color: var(--color-info-700);
+  color: var(--status-info-fg);
 }
 
 .cleanup-summary-rail .tone-success .rail-icon {
   background: var(--color-success-100);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
 }
 
 .cleanup-summary-rail .tone-muted .rail-icon {
@@ -442,7 +459,7 @@ async function runCleanup(confirmHighRisk) {
 .task-progress-title {
   min-width: 0;
   gap: 10px;
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
 }
 
 .task-progress-title > div {
@@ -461,7 +478,7 @@ async function runCleanup(confirmHighRisk) {
 .task-progress-title span,
 .task-waiting-copy {
   color: var(--resource-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
 }
 
 .task-log-lines {
@@ -483,7 +500,7 @@ async function runCleanup(confirmHighRisk) {
 .task-log-line > span {
   color: var(--text-tertiary);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
 }
 
 .task-log-line p,
@@ -498,9 +515,9 @@ async function runCleanup(confirmHighRisk) {
   line-height: 1.45;
 }
 
-.task-log-line.is-error p { color: var(--color-danger-700); }
-.task-log-line.is-warning p { color: var(--color-warning-700); }
-.task-log-line.is-success p { color: var(--color-success-700); }
+.task-log-line.is-error p { color: var(--status-danger-fg); }
+.task-log-line.is-warning p { color: var(--status-warning-fg); }
+.task-log-line.is-success p { color: var(--status-success-fg); }
 
 .task-waiting-copy {
   margin-top: 9px;
@@ -515,7 +532,7 @@ async function runCleanup(confirmHighRisk) {
   padding: 10px 12px;
   border-color: var(--color-danger-200);
   background: var(--color-danger-100);
-  color: var(--color-danger-700);
+  color: var(--status-danger-fg);
   font-size: 0.8125rem;
 }
 
@@ -568,9 +585,9 @@ async function runCleanup(confirmHighRisk) {
 
 .category-check[aria-checked="true"],
 .category-check[aria-checked="mixed"] {
-  border-color: var(--resource-accent);
-  background: var(--resource-accent);
-  color: var(--text-inverse);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .category-kind {
@@ -582,19 +599,22 @@ async function runCleanup(confirmHighRisk) {
   border-radius: 8px;
 }
 
-.category-kind.risk-low {
-  background: var(--color-success-100);
-  color: var(--color-success-700);
+.category-kind.category-build_cache,
+.category-kind.category-dangling_image {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
 }
 
-.category-kind.risk-medium {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
+.category-kind.category-unused_image,
+.category-kind.category-unused_volume {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
 }
 
-.category-kind.risk-high {
-  background: var(--color-danger-100);
-  color: var(--color-danger-700);
+.category-kind.category-stopped_container,
+.category-kind.category-unused_network {
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
 }
 
 .category-heading {
@@ -656,7 +676,7 @@ async function runCleanup(confirmHighRisk) {
 }
 
 .cleanup-item.selected {
-  background: var(--resource-row-focus);
+  background: var(--bg-selected);
   box-shadow: inset 3px 0 0 var(--resource-accent);
 }
 
@@ -669,12 +689,12 @@ async function runCleanup(confirmHighRisk) {
   border: 1px solid var(--resource-line-strong);
   border-radius: 5px;
   background: var(--bg-elevated);
-  color: var(--text-inverse);
+  color: var(--action-primary-fg);
 }
 
 .cleanup-item.selected .item-check {
-  border-color: var(--resource-accent);
-  background: var(--resource-accent);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
 }
 
 .item-copy {
@@ -700,7 +720,7 @@ async function runCleanup(confirmHighRisk) {
 .item-copy small {
   color: var(--resource-muted);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 .cleanup-item-size {

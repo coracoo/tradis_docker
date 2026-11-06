@@ -77,10 +77,12 @@
         v-for="(row, rowIndex) in rows"
         :key="resolveRowKey(row, rowIndex)"
         class="resource-table__row resource-row"
+        :data-selection-key="resolveRowKey(row, rowIndex)"
         :class="[
           resolveRowClass(row),
           {
             selected: interactive && resolveRowKey(row, rowIndex) === selectedKey,
+            'is-checked': checkedKeys.includes(resolveRowKey(row, rowIndex)),
             'is-interactive': interactive,
             'is-static': !interactive
           }
@@ -128,7 +130,7 @@
             <span>取消勾选可隐藏对应列</span>
           </div>
           <button type="button" title="恢复默认列" @click="resetColumnSettings">
-            <DynamicIcon name="refresh" :size="14" />
+            <DynamicIcon name="reset" :size="14" />
           </button>
         </div>
         <div class="resource-column-menu__list">
@@ -152,10 +154,13 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import AnimatedCheckbox from '@/components/ui/AnimatedCheckbox.vue'
 import { useResourceTableColumns } from '@/composables/useResourceTableColumns.js'
+import { resourceSelectionContextKey } from '@/composables/useMarqueeSelection.js'
+
+const checkedKeys = inject(resourceSelectionContextKey, ref([]))
 
 const props = defineProps({
   columns: {
@@ -351,10 +356,9 @@ function handleSpaceSelect(row, event) {
 }
 
 .resource-table {
-  --resource-table-head-height: 42px;
-  --resource-table-body-size: 0.8125rem;
-  --resource-table-name-size: 0.8125rem;
-  --resource-table-meta-size: 0.6875rem;
+  --resource-table-body-size: var(--text-body-size);
+  --resource-table-name-size: var(--text-body-size);
+  --resource-table-meta-size: var(--text-meta-size);
   box-sizing: border-box;
   display: grid;
   width: 100%;
@@ -379,10 +383,10 @@ function handleSpaceSelect(row, event) {
   position: sticky;
   top: 0;
   z-index: 3;
-  min-height: var(--resource-table-head-height);
+  min-height: var(--resource-table-head-height, 60px);
   padding: 0 10px;
   border-bottom: 1px solid var(--resource-line, var(--border-subtle));
-  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  background: var(--bg-elevated);
 }
 
 .resource-table__heading {
@@ -394,11 +398,11 @@ function handleSpaceSelect(row, event) {
   align-items: center;
   padding: 0;
   color: var(--resource-muted, var(--text-secondary));
-  font-size: var(--resource-table-meta-size);
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-size: var(--resource-table-body-size);
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
   text-align: left;
-  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -512,17 +516,16 @@ function handleSpaceSelect(row, event) {
 }
 
 .resource-table__row {
-  min-height: 68px;
+  min-height: var(--resource-table-row-height, 65px);
   padding: 0 10px;
   border: 0;
   border-bottom: 1px solid var(--resource-line, var(--border-subtle));
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--resource-ink, var(--text-primary));
   cursor: default;
   outline: none;
-  transform-origin: center;
   transition:
-    transform var(--motion-duration-quick) var(--motion-ease-out),
     background var(--motion-duration-quick) var(--motion-ease-out),
     box-shadow var(--motion-duration-quick) var(--motion-ease-out);
 }
@@ -531,29 +534,24 @@ function handleSpaceSelect(row, event) {
   cursor: default;
 }
 
-.resource-table__row:hover,
-.resource-table__row.selected {
+.resource-table__row:hover {
   background: var(--resource-row-hover, var(--bg-hover));
 }
 
-.resource-table__row.is-interactive:active {
-  transform: scale(0.992);
-}
-
 .resource-table__row.selected {
-  box-shadow: inset 4px 0 0 var(--resource-accent, var(--color-success-500));
-  animation: resource-table-select var(--motion-duration-fast) var(--motion-ease-out);
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--resource-accent, var(--color-primary-500));
 }
 
 .resource-table__row:focus-visible {
   background: var(--resource-row-hover, var(--bg-hover));
-  outline: 2px solid color-mix(in srgb, var(--resource-accent, var(--color-success-500)) 36%, transparent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
 .resource-table__cell {
   min-width: 0;
-  min-height: 68px;
+  min-height: calc(var(--resource-table-row-height, 65px) - 1px);
   display: flex;
   align-items: center;
   overflow: hidden;
@@ -587,24 +585,9 @@ function handleSpaceSelect(row, event) {
   flex: 0 0 auto;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  color: var(--color-success-700);
-  background: var(--color-success-100);
-}
-
-.resource-table :deep(.resource-kind.image) {
-  color: var(--color-primary-700);
-  background: var(--color-primary-100);
-}
-
-.resource-table :deep(.resource-kind.volume) {
-  color: var(--color-warning-700);
-  background: var(--color-warning-100);
-}
-
-.resource-table :deep(.resource-kind.network) {
-  color: var(--color-info-700);
-  background: var(--color-info-100);
+  border-radius: var(--control-radius);
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
 }
 
 .resource-table :deep(.resource-name-copy) {
@@ -619,7 +602,7 @@ function handleSpaceSelect(row, event) {
   overflow: hidden;
   color: var(--resource-ink, var(--text-primary));
   font-size: var(--resource-table-name-size);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -648,7 +631,7 @@ function handleSpaceSelect(row, event) {
 
 .resource-table :deep(.cell-mono) {
   font-family: var(--font-mono, 'JetBrains Mono', 'Fira Code', ui-monospace, monospace);
-  font-size: 0.75rem;
+  font-size: var(--text-code-size);
   font-weight: 400;
   line-height: 1.5;
 }
@@ -668,7 +651,7 @@ function handleSpaceSelect(row, event) {
 }
 
 .resource-table__loading span {
-  height: 68px;
+  height: 64px;
   border-bottom: 1px solid var(--resource-line, var(--border-subtle));
   background: linear-gradient(90deg, transparent 15%, var(--bg-tertiary) 45%, transparent 75%);
   background-size: 220% 100%;
@@ -712,13 +695,13 @@ function handleSpaceSelect(row, event) {
 }
 
 .resource-column-menu__header strong {
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   line-height: 1.2;
 }
 
 .resource-column-menu__header span {
   color: var(--text-tertiary);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .resource-column-menu__header button {
@@ -739,7 +722,7 @@ function handleSpaceSelect(row, event) {
 .resource-column-menu__header button:hover {
   border-color: var(--border-subtle);
   background: var(--bg-hover);
-  color: var(--color-primary-600);
+  color: var(--text-primary);
 }
 
 .resource-column-menu__list {
@@ -766,7 +749,7 @@ function handleSpaceSelect(row, event) {
   gap: 8px;
   min-width: 0;
   color: var(--text-primary);
-  font-size: 0.78125rem;
+  font-size: var(--text-body-size);
   cursor: pointer;
 }
 
@@ -780,12 +763,6 @@ function handleSpaceSelect(row, event) {
   width: 14px;
   height: 14px;
   accent-color: var(--color-primary-500);
-}
-
-@keyframes resource-table-select {
-  0% { transform: scale(1); }
-  44% { transform: scale(0.988); }
-  100% { transform: scale(1); }
 }
 
 @keyframes resource-table-loading {

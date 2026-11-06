@@ -358,7 +358,7 @@ watch(sourceSignature, () => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
@@ -369,7 +369,7 @@ watch(sourceSignature, () => {
   align-items: center;
   gap: 5px;
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   white-space: nowrap;
 }
 
@@ -387,7 +387,7 @@ watch(sourceSignature, () => {
 
 .log-service-filter :deep(.tag) {
   padding: 2px 7px;
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 /* 搜索框 */
@@ -415,7 +415,7 @@ watch(sourceSignature, () => {
   background: transparent;
   border: none;
   padding: 8px 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
   outline: none;
 }
@@ -425,7 +425,7 @@ watch(sourceSignature, () => {
 }
 
 .search-count {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   white-space: nowrap;
 }
@@ -451,7 +451,7 @@ watch(sourceSignature, () => {
 
 .search-btn.close:hover {
   background: var(--color-danger-500-20);
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .toolbar-btn {
@@ -463,7 +463,7 @@ watch(sourceSignature, () => {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
@@ -473,13 +473,13 @@ watch(sourceSignature, () => {
 .toolbar-btn:hover {
   border-color: var(--color-primary-300);
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
 }
 
 .toolbar-btn.active {
-  background: var(--color-primary-500);
-  border-color: var(--color-primary-600);
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .logs-content {
@@ -488,7 +488,7 @@ watch(sourceSignature, () => {
   padding: 16px;
   background: var(--bg-primary);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 13px;
+  font-size: var(--text-code-size);
   line-height: 1.5;
 }
 
@@ -546,7 +546,7 @@ watch(sourceSignature, () => {
   padding-right: 12px;
   border-right: 1px solid var(--border-subtle);
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -556,9 +556,9 @@ watch(sourceSignature, () => {
   max-width: 150px;
   padding-right: 12px;
   border-right: 1px solid var(--border-subtle);
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -603,7 +603,7 @@ watch(sourceSignature, () => {
 }
 
 :deep(.log-token-source) {
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   font-weight: 700;
 }
 

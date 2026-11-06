@@ -30,6 +30,7 @@ type App struct {
 	CompilerVersion    string                                `json:"compiler_version,omitempty"`
 	CompileDiagnostics []templatecompiler.Diagnostic         `json:"compile_diagnostics,omitempty"`
 	Screenshots        []string                              `json:"screenshots"`
+	Architectures      []string                              `json:"architectures,omitempty"`
 	Schema             []Variable                            `json:"schema"`
 	DeploymentCount    int                                   `json:"deployment_count"`
 	Source             string                                `json:"source,omitempty"`
@@ -167,6 +168,7 @@ func RegisterAppStoreRoutes(r *gin.Engine) {
 		public.GET("/meta/status", getAppStoreMetaStatus)
 		public.GET("/meta", getAppStoreListMeta)
 		public.GET("/apps", listApps)
+		public.GET("/icons/:source/:key", getAppStoreIcon)
 		public.GET("/apps/:id", getApp)
 		public.GET("/apps/:id/vars", getAppVars)
 	}
@@ -177,6 +179,7 @@ func RegisterAppStoreProtectedRoutes(r *gin.RouterGroup) {
 	group := r.Group("/appstore")
 	{
 		group.GET("/status", getAppStoreStatus)
+		group.GET("/platform", getAppStorePlatform)
 		group.POST("/parse-vars", parseAppStoreVars)
 		group.GET("/deploy/status", listAppStoreTasks)
 		group.POST("/deploy/:id", deployApp)

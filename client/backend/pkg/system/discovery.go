@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"database/sql"
+	"dockerpanel/backend/pkg/containerports"
 	"dockerpanel/backend/pkg/database"
-	tradisdocker "dockerpanel/backend/pkg/docker"
 	"dockerpanel/backend/pkg/logging"
 	"dockerpanel/backend/pkg/settings"
 	"fmt"
@@ -46,10 +46,6 @@ const (
 	navHiddenReasonContainerUnavailable = "container_unavailable"
 )
 
-func cleanupOrphanAutoNavigation(validSourceKeys map[string]struct{}) {
-	cleanupOrphanAutoNavigationContext(context.Background(), validSourceKeys)
-}
-
 func cleanupOrphanAutoNavigationContext(ctx context.Context, validSourceKeys map[string]struct{}) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -61,7 +57,7 @@ func cleanupOrphanAutoNavigationContext(ctx context.Context, validSourceKeys map
 	if db == nil {
 		return
 	}
-	rows, err := db.QueryContext(ctx, "SELECT id, container_id FROM navigation_items WHERE is_auto = 1")
+	rows, err := db.QueryContext(ctx, "SELECT id, container_id FROM navigation_items WHERE is_auto = 1 AND COALESCE(hidden_reason, '') NOT IN (?, ?)", navHiddenReasonManual, navHiddenReasonMerged)
 	if err != nil {
 		return
 	}
@@ -151,6 +147,12 @@ func processContainerDiscovery(ctx context.Context, allowAsyncAI bool) {
 	if database.GetDB() == nil {
 		return
 	}
+	if configured, err := settings.GetSettings(); err == nil {
+		if err := database.MaintainNavigationItems(ctx, configured.NavigationHiddenRetentionDays); err != nil {
+			logging.Warn("navigation maintenance failed", "error", err)
+			return
+		}
+	}
 
 	containerDiscoveryHooksMu.RLock()
 	listContainers := listContainersForDiscovery
@@ -222,7 +224,7 @@ func RebuildAutoNavigationForContainer(containerID string) {
 	defer cli.Close()
 
 	ctr, err := cli.ContainerInspect(context.Background(), containerID)
-	if err != nil {
+	if err != nil || ctr.Config == nil {
 		return
 	}
 
@@ -231,8 +233,7 @@ func RebuildAutoNavigationForContainer(containerID string) {
 		return
 	}
 
-	title := buildTitle(ctr.Name, ctr.Config.Labels)
-	processContainer(ctr.ID, title, ctr.NetworkSettings.Ports, ctr.Config.Labels, ctr.Config.Image)
+	processContainerInspectionContext(context.Background(), ctr, cli.DaemonHost(), true)
 }
 
 // RebuildAutoNavigationForComposeProject 仅针对指定 Compose 项目重建自动导航项（不会影响其他项目）。
@@ -335,14 +336,16 @@ func handleContainerEvent(cli *client.Client, event events.Message) {
 			return
 		}
 
+		if container.Config == nil {
+			return
+		}
 		if project := composeProjectFromLabels(container.Config.Labels); project != "" {
 			refreshAutoNavigationForComposeProject(project)
 			return
 		}
 
 		// 处理容器端口映射和导航注册
-		title := buildTitle(container.Name, container.Config.Labels)
-		processContainer(container.ID, title, container.NetworkSettings.Ports, container.Config.Labels, container.Config.Image)
+		processContainerInspectionContext(context.Background(), container, cli.DaemonHost(), true)
 
 	case "destroy":
 		if project := composeProjectFromLabels(event.Actor.Attributes); project != "" {
@@ -411,35 +414,49 @@ func refreshAutoNavigationForComposeProject(projectName string, emptyReasons ...
 }
 
 func shouldProbeWebPorts(s settings.Settings) bool {
-	if !navigationAIConfigurationFor(s).Enabled {
+	if !s.AiEnabled {
 		return false
 	}
 	return strings.TrimSpace(s.LanUrl) != "" || strings.TrimSpace(s.WanUrl) != ""
 }
 
 type navigationContainerCandidate struct {
-	ContainerID string
-	Title       string
-	Ports       []int
-	Labels      map[string]string
-	Image       string
-	Name        string
-	State       string
-	Project     string
-	Service     string
+	ContainerID      string
+	ContainerAliases []string
+	Title            string
+	Ports            []int
+	PortSchemes      map[int]string
+	Labels           map[string]string
+	Image            string
+	Name             string
+	State            string
+	Project          string
+	Service          string
 }
 
 type navigationPortChoice struct {
 	Candidate navigationContainerCandidate
 	Port      int
+	Scheme    string
+}
+
+func navigationPolicyContext(ctx context.Context) (database.NavigationPolicy, error) {
+	if db := database.GetDB(); db != nil {
+		return database.LoadNavigationPolicy(ctx, db)
+	}
+	return database.NavigationPolicy{}, nil
+}
+
+func navigationCandidateSources(candidate navigationContainerCandidate) []string {
+	keys := append([]string{candidate.ContainerID}, candidate.ContainerAliases...)
+	if candidate.Project != "" {
+		keys = append(keys, composeServiceNavigationSourceKey(candidate.Project, composeServiceNavigationLabel(candidate)))
+	}
+	return keys
 }
 
 func updateNavigationForContainers(containers []types.Container) int {
 	return updateNavigationForContainersWithContext(context.Background(), containers, true)
-}
-
-func updateNavigationForContainersContext(ctx context.Context, containers []types.Container) int {
-	return updateNavigationForContainersWithContext(ctx, containers, false)
 }
 
 func updateNavigationForContainersWithContext(ctx context.Context, containers []types.Container, allowAsyncAI bool) int {
@@ -455,6 +472,10 @@ func updateNavigationForContainersWithContext(ctx context.Context, containers []
 		return 0
 	}
 	if ctx.Err() != nil {
+		return 0
+	}
+	policy, err := navigationPolicyContext(ctx)
+	if err != nil {
 		return 0
 	}
 
@@ -477,21 +498,32 @@ func updateNavigationForContainersWithContext(ctx context.Context, containers []
 		if !running {
 			if candidate.Project == "" {
 				hideNavigationForContainerContext(ctx, candidate.ContainerID, hiddenReason)
+			} else {
+				composeGroups[candidate.Project] = append(composeGroups[candidate.Project], candidate)
 			}
 			continue
 		}
 		if len(candidate.Ports) == 0 && isHostNetworkContainer(container) {
 			// host 网络容器：无端口映射，经 docker socket 探测其自身暴露端口。
 			// 先用列表里的 NetworkMode 预过滤，避免对普通容器逐个 inspect。
-			if hostPorts, ok := hostNetworkTCPPorts(ctx, candidate.ContainerID, candidate.Labels); ok {
-				candidate.Ports = hostPorts
-				logging.Debug("host network container ports discovered", "container", candidate.Name, "ports", hostPorts)
+			if policy.SourceSuppressed(navigationCandidateSources(candidate)...) {
+				continue
+			}
+			if hostPorts, ok := discoverHostNetworkWebPortsWithFilter(ctx, candidate.ContainerID, candidate.Labels, func(port int) bool { return !policy.PortOccupied(port) }); ok {
+				candidate.Ports = hostNetworkPortNumbers(hostPorts)
+				candidate.PortSchemes = make(map[int]string, len(hostPorts))
+				for _, port := range hostPorts {
+					candidate.PortSchemes[port.Number] = port.Scheme
+				}
+				logging.Debug("host network container ports discovered", "container", candidate.Name, "ports", candidate.Ports)
 			}
 		}
 		if len(candidate.Ports) == 0 {
 			logging.Debug("container has no public TCP ports", "container", candidate.Name)
 			if candidate.Project == "" {
 				hideNavigationForContainerContext(ctx, candidate.ContainerID, navHiddenReasonContainerUnavailable)
+			} else {
+				composeGroups[candidate.Project] = append(composeGroups[candidate.Project], candidate)
 			}
 			continue
 		}
@@ -509,7 +541,7 @@ func updateNavigationForContainersWithContext(ctx context.Context, containers []
 		if ctx.Err() != nil {
 			return registered
 		}
-		resolveAndRegisterNavigationWithContext(ctx, candidate.ContainerID, candidate.Title, candidate.Ports, candidate.Labels, candidate.Image, s, allowAsyncAI)
+		resolveAndRegisterNavigationWithSchemesContext(ctx, candidate.ContainerID, candidate.Title, candidate.Ports, candidate.PortSchemes, candidate.Labels, candidate.Image, s, allowAsyncAI)
 		registered++
 	}
 	for project, candidates := range composeGroups {
@@ -538,57 +570,9 @@ func isHostNetworkContainer(container types.Container) bool {
 	return strings.EqualFold(strings.TrimSpace(container.HostConfig.NetworkMode), "host")
 }
 
-// hostNetworkTCPPorts 通过 docker socket 识别 host 网络容器的可访问端口：
-// host 模式没有端口映射（PublicPort=0），可直接访问的就是容器自身端口。
-// 注意 host 模式下 inspect.NetworkSettings.Ports 恒为空，端口来自
-// 镜像 EXPOSE 声明（Config.ExposedPorts）；未声明 EXPOSE 的镜像可用
-// tradis.navigation.port 标签显式补充。
+// hostNetworkTCPPorts shares bounded host-network observation with the NAS picker.
 func hostNetworkTCPPorts(ctx context.Context, containerID string, labels map[string]string) ([]int, bool) {
-	containerID = strings.TrimSpace(containerID)
-	if containerID == "" {
-		return nil, false
-	}
-	var ports []int
-	err := tradisdocker.WithClient(ctx, func(cli *tradisdocker.Client) error {
-		inspect, inspectErr := cli.ContainerInspect(ctx, containerID)
-		if inspectErr != nil {
-			return inspectErr
-		}
-		if inspect.HostConfig == nil || !strings.EqualFold(strings.TrimSpace(string(inspect.HostConfig.NetworkMode)), "host") {
-			return nil
-		}
-		if inspect.Config == nil {
-			return nil
-		}
-		seen := make(map[int]struct{}, len(inspect.Config.ExposedPorts))
-		for portProto := range inspect.Config.ExposedPorts {
-			proto := string(portProto)
-			if !strings.HasSuffix(proto, "/tcp") {
-				continue
-			}
-			value, parseErr := strconv.Atoi(strings.SplitN(proto, "/", 2)[0])
-			if parseErr != nil || value <= 0 {
-				continue
-			}
-			if _, dup := seen[value]; dup {
-				continue
-			}
-			seen[value] = struct{}{}
-			ports = append(ports, value)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, false
-	}
-	if labelPort := explicitNavigationLabelPort(labels); labelPort > 0 {
-		ports = append(ports, labelPort)
-	}
-	if len(ports) == 0 {
-		return nil, false
-	}
-	sort.Ints(ports)
-	return dedupeSortedInts(ports), true
+	return DiscoverHostNetworkTCPPorts(ctx, containerID, labels)
 }
 
 // explicitNavigationLabelPort 读取显式指定的导航端口标签。
@@ -633,8 +617,9 @@ func navigationCandidateFromContainer(container types.Container) navigationConta
 	service := strings.TrimSpace(labels["com.docker.compose.service"])
 	return navigationContainerCandidate{
 		ContainerID: container.ID,
-		Title:       buildTitle(name, labels),
+		Title:       buildTitle(name, labels, container.Image),
 		Ports:       publicTCPPortsFromContainer(container),
+		PortSchemes: publicTCPPortSchemesFromContainer(container),
 		Labels:      labels,
 		Image:       container.Image,
 		Name:        name,
@@ -642,6 +627,22 @@ func navigationCandidateFromContainer(container types.Container) navigationConta
 		Project:     project,
 		Service:     service,
 	}
+}
+
+func publicTCPPortSchemesFromContainer(container types.Container) map[int]string {
+	known := containerports.NavigationPorts(container.Image)
+	schemes := make(map[int]string)
+	for _, mapped := range container.Ports {
+		if mapped.Type != "tcp" || mapped.PublicPort == 0 {
+			continue
+		}
+		for _, port := range known {
+			if int(mapped.PrivatePort) == port.Number {
+				schemes[int(mapped.PublicPort)] = port.Scheme
+			}
+		}
+	}
+	return schemes
 }
 
 func navigationHiddenReasonForContainerState(state string) string {
@@ -708,104 +709,14 @@ func navigationComposeSourceKey(project string) string {
 	return "compose:" + project
 }
 
-func updateNavigationForComposeProject(project string, candidates []navigationContainerCandidate, s settings.Settings) bool {
-	return updateNavigationForComposeProjectWithContext(context.Background(), project, candidates, s, true)
-}
-
 func updateNavigationForComposeProjectWithContext(ctx context.Context, project string, candidates []navigationContainerCandidate, s settings.Settings, allowAsyncAI bool) bool {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
+	if strings.TrimSpace(project) == "" || len(candidates) == 0 {
 		return false
 	}
-	project = strings.TrimSpace(project)
-	if project == "" || len(candidates) == 0 {
-		return false
-	}
-	// 每个服务独立挑选端口：多 HTTP 服务的 Compose 项目为每个可访问服务
-	// 各注册一条导航（标题 project-service），单服务保持项目名标题兼容。
-	// 非 Web 噪音控制：只有显式 label、HTTP 探测通过或导航评分为正的服务
-	// 才逐服务注册；都不满足时退回项目级单条目兜底（旧行为）。
-	entries := make([]navigationPortChoice, 0, len(candidates))
-	seenServicePort := make(map[string]struct{}, len(candidates))
-	for _, candidate := range candidates {
-		choice, ok := selectServiceWebPortChoice(candidate, s)
-		if !ok || choice.Port == 0 {
-			continue
-		}
-		identity := candidate.Service + "\x00" + strconv.Itoa(choice.Port)
-		if _, exists := seenServicePort[identity]; exists {
-			continue
-		}
-		seenServicePort[identity] = struct{}{}
-		entries = append(entries, choice)
-	}
-	if len(entries) == 0 {
-		// 项目级兜底：没有任何服务满足 Web 门槛时保持旧的单条目选择。
-		if choice, ok := selectBestNavigationPortChoice(candidates, s); ok && choice.Port != 0 {
-			entries = append(entries, choice)
-		}
-	}
-	sourceKey := navigationComposeSourceKey(project)
-	if len(entries) == 0 {
-		markAutoNavigationDeletedContext(ctx, sourceKey, navHiddenReasonContainerUnavailable)
-		return false
-	}
-
-	db := database.GetDB()
-	for _, candidate := range candidates {
-		if ctx.Err() != nil {
-			return false
-		}
-		if strings.TrimSpace(candidate.ContainerID) != "" {
-			_, _ = db.ExecContext(ctx, "DELETE FROM navigation_items WHERE container_id = ? AND is_auto = 1", candidate.ContainerID)
-		}
-	}
-	if ctx.Err() != nil {
-		return false
-	}
-	// 清理项目级旧键（单键与历史服务键），但保留本次要写入的键：
-	// registerNavigation 按 container_id 键更新并保留已有图标。
-	keepKeys := make([]any, 0, len(entries))
-	if len(entries) == 1 {
-		keepKeys = append(keepKeys, sourceKey)
-	} else {
-		for _, entry := range entries {
-			keepKeys = append(keepKeys, composeServiceNavigationSourceKey(project, composeServiceNavigationLabel(entry.Candidate)))
-		}
-	}
-	placeholders := make([]string, 0, len(keepKeys))
-	for range keepKeys {
-		placeholders = append(placeholders, "?")
-	}
-	_, _ = db.ExecContext(ctx,
-		"DELETE FROM navigation_items WHERE is_auto = 1 AND (container_id = ? OR container_id LIKE ? ESCAPE '\\') AND container_id NOT IN ("+strings.Join(placeholders, ",")+")",
-		append([]any{sourceKey, escapeSQLLikePattern(sourceKey) + ":%"}, keepKeys...)...)
-	if ctx.Err() != nil {
-		return false
-	}
-
-	for _, entry := range entries {
-		service := composeServiceNavigationLabel(entry.Candidate)
-		title := normalizeNavigationTitle(project)
-		if len(entries) > 1 {
-			title = normalizeNavigationTitle(project + "-" + service)
-		}
-		if title == "" {
-			title = entry.Candidate.Title
-		}
-		entrySourceKey := sourceKey
-		if len(entries) > 1 {
-			entrySourceKey = composeServiceNavigationSourceKey(project, service)
-		}
-		labels := mergeNavigationLabels(entry.Candidate.Labels, map[string]string{
-			"com.docker.compose.project": project,
-			"com.docker.compose.service": entry.Candidate.Service,
-		})
-		registerNavigationWithContext(ctx, entrySourceKey, title, strconv.Itoa(entry.Port), labels, entry.Candidate.Image, s, allowAsyncAI)
-	}
-	return true
+	return persistComposeNavigation(ctx, project, candidates, s, allowAsyncAI)
 }
 
 // escapeSQLLikePattern 转义 LIKE 模式中的 \、%、_，
@@ -855,12 +766,20 @@ func mergeNavigationLabels(base map[string]string, extra map[string]string) map[
 // 探测关闭时复用既有导航评分（Web 名称/端口为正、数据库类为负），
 // 只注册评分为正的服务，避免把数据库等非 Web 端口逐服务注册成导航噪音。
 func selectServiceWebPortChoice(candidate navigationContainerCandidate, s settings.Settings) (navigationPortChoice, bool) {
+	return selectServiceWebPortChoiceContext(context.Background(), candidate, s)
+}
+
+func selectServiceWebPortChoiceContext(ctx context.Context, candidate navigationContainerCandidate, s settings.Settings) (navigationPortChoice, bool) {
+	policy, err := navigationPolicyContext(ctx)
+	if err != nil || policy.SourceSuppressed(navigationCandidateSources(candidate)...) {
+		return navigationPortChoice{}, false
+	}
 	choices := make([]navigationPortChoice, 0, len(candidate.Ports))
 	for _, port := range candidate.Ports {
-		if port <= 0 {
+		if port <= 0 || policy.PortOccupied(port) {
 			continue
 		}
-		choices = append(choices, navigationPortChoice{Candidate: candidate, Port: port})
+		choices = append(choices, navigationPortChoice{Candidate: candidate, Port: port, Scheme: candidate.PortSchemes[port]})
 	}
 	if len(choices) == 0 {
 		return navigationPortChoice{}, false
@@ -879,7 +798,8 @@ func selectServiceWebPortChoice(candidate navigationContainerCandidate, s settin
 	}
 	webChoices := make([]navigationPortChoice, 0, len(choices))
 	for _, choice := range choices {
-		if isWebPort(s.LanUrl, s.WanUrl, strconv.Itoa(choice.Port)) {
+		if scheme, ok := probeNavigationPortChoice(ctx, choice, s); ok {
+			choice.Scheme = scheme
 			webChoices = append(webChoices, choice)
 		}
 	}
@@ -891,13 +811,24 @@ func selectServiceWebPortChoice(candidate navigationContainerCandidate, s settin
 }
 
 func selectBestNavigationPortChoice(candidates []navigationContainerCandidate, s settings.Settings) (navigationPortChoice, bool) {
+	return selectBestNavigationPortChoiceContext(context.Background(), candidates, s)
+}
+
+func selectBestNavigationPortChoiceContext(ctx context.Context, candidates []navigationContainerCandidate, s settings.Settings) (navigationPortChoice, bool) {
+	policy, err := navigationPolicyContext(ctx)
+	if err != nil {
+		return navigationPortChoice{}, false
+	}
 	choices := make([]navigationPortChoice, 0)
 	for _, candidate := range candidates {
+		if policy.SourceSuppressed(navigationCandidateSources(candidate)...) {
+			continue
+		}
 		for _, port := range candidate.Ports {
-			if port <= 0 {
+			if port <= 0 || policy.PortOccupied(port) {
 				continue
 			}
-			choices = append(choices, navigationPortChoice{Candidate: candidate, Port: port})
+			choices = append(choices, navigationPortChoice{Candidate: candidate, Port: port, Scheme: candidate.PortSchemes[port]})
 		}
 	}
 	if len(choices) == 0 {
@@ -914,7 +845,8 @@ func selectBestNavigationPortChoice(candidates []navigationContainerCandidate, s
 	if shouldProbeWebPorts(s) {
 		webChoices := make([]navigationPortChoice, 0, len(choices))
 		for _, choice := range choices {
-			if isWebPort(s.LanUrl, s.WanUrl, strconv.Itoa(choice.Port)) {
+			if scheme, ok := probeNavigationPortChoice(ctx, choice, s); ok {
+				choice.Scheme = scheme
 				webChoices = append(webChoices, choice)
 			}
 		}
@@ -922,6 +854,7 @@ func selectBestNavigationPortChoice(candidates []navigationContainerCandidate, s
 			sortNavigationChoices(webChoices)
 			return webChoices[0], true
 		}
+		return navigationPortChoice{}, false
 	}
 
 	sortNavigationChoices(choices)
@@ -977,7 +910,13 @@ func sortNavigationChoices(choices []navigationPortChoice) {
 }
 
 func navigationChoiceScore(choice navigationPortChoice) int {
-	return portScore(choice.Port) + serviceNameScore(choice.Candidate.Service, choice.Candidate.Name, choice.Candidate.Image)
+	score := portScore(choice.Port) + serviceNameScore(choice.Candidate.Service, choice.Candidate.Name, choice.Candidate.Image)
+	// A scheme here comes from an exact image/private-port match or a verified
+	// host endpoint. The public port alone cannot establish an application's UI.
+	if scheme := choice.Candidate.PortSchemes[choice.Port]; scheme == "http" || scheme == "https" {
+		score += 2000
+	}
+	return score
 }
 
 func serviceNameScore(values ...string) int {
@@ -1008,220 +947,184 @@ func resolveAndRegisterNavigation(containerID string, title string, ports []int,
 }
 
 func resolveAndRegisterNavigationWithContext(ctx context.Context, containerID string, title string, ports []int, labels map[string]string, image string, s settings.Settings, allowAsyncAI bool) {
+	resolveAndRegisterNavigationWithSchemesContext(ctx, containerID, title, ports, nil, labels, image, s, allowAsyncAI)
+}
+
+func resolveAndRegisterNavigationWithSchemesContext(ctx context.Context, containerID string, title string, ports []int, schemes map[int]string, labels map[string]string, image string, s settings.Settings, allowAsyncAI bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
 		return
 	}
+	policy, err := navigationPolicyContext(ctx)
+	if err != nil || policy.SourceSuppressed(containerID) {
+		return
+	}
+	available := make([]int, 0, len(ports))
+	for _, port := range ports {
+		if !policy.PortOccupied(port) {
+			available = append(available, port)
+		}
+	}
+	ports = available
 	candidate := navigationContainerCandidate{
 		ContainerID: containerID,
 		Title:       title,
 		Ports:       ports,
+		PortSchemes: schemes,
 		Labels:      labels,
 		Image:       image,
 		Name:        title,
 	}
-	choice, ok := selectBestNavigationPortChoice([]navigationContainerCandidate{candidate}, s)
+	if db := database.GetDB(); db != nil {
+		if records, err := composeNavigationRecords(ctx, db, "", []navigationContainerCandidate{candidate}); err == nil && len(records) > 0 {
+			if port := composeRecordPort(records[0], candidate); port > 0 {
+				registerNavigationWithSchemeContext(ctx, containerID, title, strconv.Itoa(port), schemes[port], labels, image, s, allowAsyncAI)
+			} else {
+				markAutoNavigationDeletedContext(ctx, containerID, navHiddenReasonContainerUnavailable)
+			}
+			return
+		}
+	}
+	choice, ok := selectBestNavigationPortChoiceContext(ctx, []navigationContainerCandidate{candidate}, s)
 	if ok && choice.Port != 0 {
-		registerNavigationWithContext(ctx, containerID, title, strconv.Itoa(choice.Port), labels, image, s, allowAsyncAI)
+		registerNavigationWithSchemeContext(ctx, containerID, title, strconv.Itoa(choice.Port), choice.Scheme, labels, image, s, allowAsyncAI)
 		return
 	}
 	markAutoNavigationDeletedContext(ctx, containerID, navHiddenReasonContainerUnavailable)
 }
 
-// updateNavigationForContainer 检查容器标签并更新导航表
-func updateNavigationForContainer(container types.Container) {
-	// 容器名称通常以 / 开头，去除它
-	name := strings.TrimPrefix(container.Names[0], "/")
-	title := buildTitle(name, container.Labels)
-
-	// 从 Ports 中提取映射信息
-	// ContainerList 返回的 Ports 结构与 Inspect 不同，需要转换或直接使用
-	// types.Port: IP, PrivatePort, PublicPort, Type
-
-	// 为了复用 processContainer 逻辑，我们需要构造类似 nat.PortMap 的结构，或者直接在这里处理
-	// 简单起见，我们重新实现一个针对 types.Container 的处理逻辑，或者只提取第一个公开的 TCP 端口
-
-	s, err := settings.GetSettings()
-	if err != nil {
-		logging.Warn("navigation discovery could not load settings", "error", err)
-		return
-	}
-
-	publicPorts := make([]int, 0, 4)
-	for _, p := range container.Ports {
-		if p.Type != "tcp" || p.PublicPort == 0 {
-			continue
-		}
-		publicPorts = append(publicPorts, int(p.PublicPort))
-	}
-	resolveAndRegisterNavigation(container.ID, title, publicPorts, container.Labels, container.Image, s)
-}
-
-func processContainer(containerID, title string, ports nat.PortMap, labels map[string]string, image string) {
-	s, err := settings.GetSettings()
-	if err != nil {
-		logging.Warn("navigation discovery could not load settings", "error", err)
-		return
-	}
-
-	hostPorts := make([]int, 0, 4)
+func navigationCandidateFromPortMap(containerID, title string, ports nat.PortMap, labels map[string]string, image string) navigationContainerCandidate {
+	mapped := types.Container{ID: containerID, Names: []string{title}, Image: image, Labels: labels}
 	for portProto, bindings := range ports {
 		if !strings.HasSuffix(string(portProto), "/tcp") || len(bindings) == 0 {
 			continue
 		}
+		private, err := strconv.Atoi(portProto.Port())
+		if err != nil || private < 1 || private > 65535 {
+			continue
+		}
 		for _, b := range bindings {
 			p, err := strconv.Atoi(strings.TrimSpace(b.HostPort))
-			if err != nil || p <= 0 {
+			if err != nil || p <= 0 || p > 65535 {
 				continue
 			}
-			hostPorts = append(hostPorts, p)
+			mapped.Ports = append(mapped.Ports, types.Port{PrivatePort: uint16(private), PublicPort: uint16(p), Type: "tcp", IP: b.HostIP})
 		}
 	}
-
-	resolveAndRegisterNavigation(containerID, title, hostPorts, labels, image, s)
+	candidate := navigationCandidateFromContainer(mapped)
+	candidate.Title = title
+	return candidate
 }
 
-func registerNavigation(containerID, title, publicPort string, labels map[string]string, image string, s settings.Settings) {
-	registerNavigationWithContext(context.Background(), containerID, title, publicPort, labels, image, s, true)
+func processContainerInspectionContext(ctx context.Context, observed types.ContainerJSON, daemonHost string, allowAsyncAI bool) {
+	if ctx == nil || ctx.Err() != nil || observed.ContainerJSONBase == nil || observed.Config == nil {
+		return
+	}
+	s, err := settings.GetSettings()
+	if err != nil {
+		return
+	}
+	var mapped nat.PortMap
+	if observed.NetworkSettings != nil {
+		mapped = observed.NetworkSettings.Ports
+	}
+	title := buildTitle(observed.Name, observed.Config.Labels, observed.Config.Image)
+	candidate := navigationCandidateFromPortMap(observed.ID, title, mapped, observed.Config.Labels, observed.Config.Image)
+	policy, err := navigationPolicyContext(ctx)
+	if err != nil || policy.SourceSuppressed(navigationCandidateSources(candidate)...) {
+		return
+	}
+	if len(candidate.Ports) == 0 && observed.HostConfig != nil && strings.EqualFold(string(observed.HostConfig.NetworkMode), "host") {
+		ports, _ := discoverHostNetworkWebPortCandidatesWithFilter(ctx, observed, observed.Config.Labels, hostNetworkNavigationPorts(ctx, observed.ID, observed), daemonHost, s.LanUrl, probeWebContext, func(port int) bool { return !policy.PortOccupied(port) })
+		candidate.Ports = hostNetworkPortNumbers(ports)
+		candidate.PortSchemes = make(map[int]string, len(ports))
+		for _, port := range ports {
+			candidate.PortSchemes[port.Number] = port.Scheme
+		}
+	}
+	resolveAndRegisterNavigationWithSchemesContext(ctx, candidate.ContainerID, candidate.Title, candidate.Ports, candidate.PortSchemes, candidate.Labels, candidate.Image, s, allowAsyncAI)
 }
 
 func registerNavigationWithContext(ctx context.Context, containerID, title, publicPort string, labels map[string]string, image string, s settings.Settings, allowAsyncAI bool) {
+	registerNavigationWithSchemeContext(ctx, containerID, title, publicPort, "", labels, image, s, allowAsyncAI)
+}
+
+func registerNavigationWithSchemeContext(ctx context.Context, containerID, title, publicPort, scheme string, labels map[string]string, image string, s settings.Settings, allowAsyncAI bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
-		return
-	}
-	lanBaseUrl := strings.TrimSpace(s.LanUrl)
-	wanBaseUrl := strings.TrimSpace(s.WanUrl)
-
-	// 辅助函数：构建 URL
-	buildUrl := func(base string, port string) string {
-		if base == "" {
-			return ""
-		}
-		u, err := url.Parse(strings.TrimSpace(base))
-		if err == nil && u.Scheme != "" && u.Host != "" {
-			host := u.Hostname()
-			if host == "" {
-				return ""
-			}
-			u.Host = host + ":" + port
-			return u.String()
-		}
-		raw := strings.TrimRight(strings.TrimSpace(base), "/")
-		raw = stripTrailingPort(raw)
-		if raw == "" {
-			return ""
-		}
-		return fmt.Sprintf("%s:%s", raw, port)
-	}
-
-	lanUrl := buildUrl(lanBaseUrl, publicPort)
-	wanUrl := buildUrl(wanBaseUrl, publicPort)
-
-	// 兼容旧的 url 字段，优先使用 lanUrl
-	finalUrl := lanUrl
-	if finalUrl == "" {
-		finalUrl = wanUrl
-	}
-
-	// 写入数据库
 	db := database.GetDB()
 	if db == nil || ctx.Err() != nil {
 		return
 	}
-
-	var existingID int
-	var existingIcon sql.NullString
-	var extraIDs []int
-	rows, err := db.QueryContext(ctx, "SELECT id, icon FROM navigation_items WHERE container_id = ? AND is_auto = 1 ORDER BY id ASC", containerID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			var iconValue sql.NullString
-			if scanErr := rows.Scan(&id, &iconValue); scanErr != nil {
-				continue
-			}
-			if existingID == 0 {
-				existingID = id
-				existingIcon = iconValue
-			} else {
-				extraIDs = append(extraIDs, id)
-			}
-		}
+	port, err := strconv.Atoi(publicPort)
+	if err != nil || port <= 0 || port > 65535 {
+		return
 	}
-	for _, id := range extraIDs {
-		if ctx.Err() != nil {
-			return
-		}
-		_, _ = db.ExecContext(ctx, "DELETE FROM navigation_items WHERE id = ?", id)
+	policy, err := database.LoadNavigationPolicy(ctx, db)
+	if err != nil || policy.PortOccupied(port) || policy.SourceSuppressed(containerID) {
+		return
 	}
-
-	icon := cacheNavigationIcon(normalizeAndResolveNavigationIconContext(ctx, "", lanUrl, wanUrl), containerID)
-	category := "未分类"
-	title = normalizeNavigationTitle(title)
-	if title == "" {
-		title = containerID
+	lan, wan := navigationEndpointWithScheme(s.LanUrl, port, scheme), navigationEndpointWithScheme(s.WanUrl, port, scheme)
+	endpoint := lan
+	if endpoint == "" {
+		endpoint = wan
 	}
-
-	created := false
-	if existingID == 0 {
-		if ctx.Err() != nil {
-			return
+	var count int
+	if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM navigation_items WHERE container_id=? AND is_auto=1", containerID).Scan(&count); err != nil {
+		return
+	}
+	icon := ""
+	if count == 0 {
+		iconCtx := automaticNavigationIconContext(ctx)
+		icon = cacheNavigationIconContext(iconCtx, normalizeAndResolveNavigationIconContext(iconCtx, "", lan, wan), containerID)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	policy, err = database.LoadNavigationPolicy(ctx, tx)
+	if err != nil {
+		return
+	}
+	if policy.PortOccupied(port) || policy.SourceSuppressed(containerID) {
+		if database.SuppressManualNavigationDuplicatesTx(ctx, tx) == nil {
+			_ = tx.Commit()
 		}
-		// Create new
-		result, err := db.ExecContext(ctx,
-			"INSERT INTO navigation_items (title, url, lan_url, wan_url, icon, category, is_auto, container_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
-			title, finalUrl, lanUrl, wanUrl, icon, category, containerID,
-		)
-		if err != nil {
-			logging.Warn("automatic navigation registration failed", "title", title, "error", err)
-		} else {
-			if id, ierr := result.LastInsertId(); ierr == nil {
-				existingID = int(id)
-			}
-			created = existingID > 0
-			logging.Debug("automatic navigation registered", "title", title)
-		}
+		return
+	}
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM navigation_items WHERE container_id=? AND is_auto=1", containerID).Scan(&count); err != nil {
+		return
+	}
+	createdID := 0
+	if count > 0 {
+		_, err = tx.ExecContext(ctx, `UPDATE navigation_items SET title=CASE WHEN COALESCE(title,'')='' THEN ? ELSE title END,url=CASE WHEN COALESCE(url,'')='' THEN ? ELSE url END,lan_url=CASE WHEN COALESCE(lan_url,'')='' THEN ? ELSE lan_url END,wan_url=CASE WHEN COALESCE(wan_url,'')='' THEN ? ELSE wan_url END,is_deleted=CASE WHEN COALESCE(hidden_reason,'')=? THEN is_deleted ELSE 0 END,hidden_reason=CASE WHEN COALESCE(hidden_reason,'')=? THEN hidden_reason ELSE '' END,updated_at=CURRENT_TIMESTAMP WHERE container_id=? AND is_auto=1`, normalizeNavigationTitle(title), endpoint, lan, wan, navHiddenReasonManual, navHiddenReasonManual, containerID)
 	} else {
-		existingIconValue := strings.TrimSpace(existingIcon.String)
-		if isGenericNavigationIcon(existingIconValue) {
-			// 通用图标只代表此前未发现站点图标；后续扫描应重新探测，
-			// 以覆盖容器刚启动时 Web 服务尚未就绪的情况。
-			icon = cacheNavigationIcon(normalizeAndResolveNavigationIconContext(ctx, "", lanUrl, wanUrl), containerID)
-		} else {
-			// 已识别出的站点图标 URL 已经持久化在 navigation_items.icon，
-			// 后续容器扫描直接复用，避免每次扫描再次请求外部站点。
-			icon = cacheNavigationIcon(existingIconValue, containerID)
-			if icon == existingIconValue && isRemoteNavigationIcon(existingIconValue) {
-				// 兼容历史上保存的 localhost favicon。Client 改为 bridge 网络后，
-				// 容器内 localhost 不再是 Docker 宿主机，需要从当前 LAN/WAN
-				// 地址重新发现一次并迁移为本地图标。
-				candidate := normalizeAndResolveNavigationIconContext(ctx, "", lanUrl, wanUrl)
-				if cached := cacheNavigationIcon(candidate, containerID); strings.HasPrefix(cached, "/data/pic/") {
-					icon = cached
-				}
-			}
+		title = normalizeNavigationTitle(title)
+		if title == "" {
+			title = containerID
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		// Update existing
-		_, err = db.ExecContext(ctx,
-			"UPDATE navigation_items SET title = ?, url = ?, lan_url = ?, wan_url = ?, icon = ?, is_deleted = CASE WHEN COALESCE(hidden_reason, '') = ? THEN is_deleted ELSE 0 END, hidden_reason = CASE WHEN COALESCE(hidden_reason, '') = ? THEN hidden_reason ELSE '' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-			title, finalUrl, lanUrl, wanUrl, icon, navHiddenReasonManual, navHiddenReasonManual, existingID,
-		)
-		if err != nil {
-			logging.Warn("automatic navigation update failed", "title", title, "error", err)
+		var result sql.Result
+		result, err = tx.ExecContext(ctx, `INSERT INTO navigation_items(title,url,lan_url,wan_url,icon,category,is_auto,container_id) VALUES(?,?,?,?,?,'未分类',1,?)`, title, endpoint, lan, wan, icon, containerID)
+		if err == nil {
+			id, _ := result.LastInsertId()
+			createdID = int(id)
 		}
 	}
-
-	if allowAsyncAI && created && existingID > 0 {
-		editionScheduleNavigationAIEnrichment(existingID, labels, image, s, false)
+	if err != nil {
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		return
+	}
+	if allowAsyncAI && createdID > 0 {
+		editionScheduleNavigationAIEnrichment(createdID, labels, image, s, false)
 	}
 }
 
@@ -1240,7 +1143,7 @@ func hideNavigationForContainerContext(ctx context.Context, containerID string, 
 	if db == nil {
 		return
 	}
-	_, err := db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE container_id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') != ?", normalizeNavigationHiddenReason(reason), containerID, navHiddenReasonManual)
+	_, err := db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE container_id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') NOT IN (?, ?)", normalizeNavigationHiddenReason(reason), containerID, navHiddenReasonManual, navHiddenReasonMerged)
 	if err != nil {
 		logging.Warn("automatic navigation hide failed", "container_id", containerID, "error", err)
 	}
@@ -1261,11 +1164,11 @@ func hideAutoNavigationBySourceContext(ctx context.Context, sourceKey string, re
 	if db == nil {
 		return
 	}
-	_, _ = db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE container_id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') != ?", normalizeNavigationHiddenReason(reason), sourceKey, navHiddenReasonManual)
-}
-
-func hideAutoNavigationByID(id int, reason string) {
-	hideAutoNavigationByIDContext(context.Background(), id, reason)
+	if strings.HasPrefix(sourceKey, "compose:") {
+		_, _ = db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE (container_id = ? OR container_id LIKE ? ESCAPE '\\') AND is_auto = 1 AND COALESCE(hidden_reason, '') NOT IN (?, ?)", normalizeNavigationHiddenReason(reason), sourceKey, escapeSQLLikePattern(sourceKey)+":%", navHiddenReasonManual, navHiddenReasonMerged)
+		return
+	}
+	_, _ = db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE container_id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') NOT IN (?, ?)", normalizeNavigationHiddenReason(reason), sourceKey, navHiddenReasonManual, navHiddenReasonMerged)
 }
 
 func hideAutoNavigationByIDContext(ctx context.Context, id int, reason string) {
@@ -1282,11 +1185,7 @@ func hideAutoNavigationByIDContext(ctx context.Context, id int, reason string) {
 	if db == nil {
 		return
 	}
-	_, _ = db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') != ?", normalizeNavigationHiddenReason(reason), id, navHiddenReasonManual)
-}
-
-func markAutoNavigationDeleted(containerID string, reason string) {
-	markAutoNavigationDeletedContext(context.Background(), containerID, reason)
+	_, _ = db.ExecContext(ctx, "UPDATE navigation_items SET is_deleted = 1, hidden_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_auto = 1 AND COALESCE(hidden_reason, '') NOT IN (?, ?)", normalizeNavigationHiddenReason(reason), id, navHiddenReasonManual, navHiddenReasonMerged)
 }
 
 func markAutoNavigationDeletedContext(ctx context.Context, containerID string, reason string) {
@@ -1306,16 +1205,100 @@ func normalizeNavigationHiddenReason(reason string) string {
 	}
 }
 
-func buildTitle(name string, labels map[string]string) string {
+func buildTitle(name string, labels map[string]string, images ...string) string {
+	image := ""
+	if len(images) > 0 {
+		image = images[0]
+	}
 	project := strings.TrimSpace(labels["com.docker.compose.project"])
 	service := strings.TrimSpace(labels["com.docker.compose.service"])
 	if project != "" && service != "" {
-		if project == service {
-			return normalizeNavigationTitle(project)
-		}
-		return normalizeNavigationTitle(fmt.Sprintf("%s-%s", project, service))
+		return navigationApplicationTitle(project+"-"+service, labels, image, true)
 	}
-	return normalizeNavigationTitle(strings.TrimPrefix(name, "/"))
+	return navigationApplicationTitle(name, labels, image, true)
+}
+
+// Public / Community shared. Strip runtime identity only when Compose labels
+// corroborate the whole name, never by dropping an arbitrary numeric suffix.
+func navigationApplicationTitle(title string, labels map[string]string, image string, automatic bool) string {
+	title = strings.TrimSpace(title)
+	if !automatic {
+		return title
+	}
+	title = strings.TrimPrefix(title, "/")
+	project := strings.TrimSpace(labels["com.docker.compose.project"])
+	service := strings.TrimSpace(labels["com.docker.compose.service"])
+	if project != "" && service != "" {
+		if title == service {
+			if suffix, found := strings.CutPrefix(service, project+"-"); found && navigationGenericService(suffix) {
+				return project
+			}
+		}
+		for _, sep := range []string{"-", "_"} {
+			base := project + sep + service
+			matches := title == base
+			if suffix, found := strings.CutPrefix(title, base+sep); found {
+				ordinal, err := strconv.Atoi(suffix)
+				matches = err == nil && ordinal > 0
+			}
+			if matches {
+				if navigationGenericService(service) {
+					if app := navigationImageApplication(image); app != "" {
+						return app
+					}
+					return project
+				}
+				if service == project {
+					return project
+				}
+				if suffix, found := strings.CutPrefix(service, project+"-"); found && navigationGenericService(suffix) {
+					return project
+				}
+				return service
+			}
+		}
+	}
+	if title == "" {
+		return simplifyImageTitle(image)
+	}
+	return title
+}
+
+// NavigationPresentationTitle is shared by Full and Community list responses.
+// Remarks replace identified automatic names; maintained names are preserved.
+func NavigationPresentationTitle(title, containerName string, labels map[string]string, image, remark string, automatic, aiGenerated bool) string {
+	remark = strings.TrimSpace(remark)
+	if remark == "" || !automatic {
+		return title
+	}
+	project := strings.TrimSpace(labels["com.docker.compose.project"])
+	service := strings.TrimSpace(labels["com.docker.compose.service"])
+	for _, generated := range []string{containerName, project, service, project + "-" + service, project + "_" + service, buildTitle(containerName, labels, image)} {
+		if aiGenerated || strings.TrimSpace(title) == generated {
+			return remark
+		}
+	}
+	return title
+}
+
+func navigationImageApplication(image string) string {
+	name := simplifyImageTitle(image)
+	if navigationGenericService(name) {
+		return ""
+	}
+	switch strings.ToLower(name) {
+	case "nginx", "caddy", "httpd", "traefik", "node", "python", "php", "busybox", "alpine", "ubuntu", "debian":
+		return ""
+	}
+	return name
+}
+
+func navigationGenericService(service string) bool {
+	switch strings.ToLower(service) {
+	case "app", "web", "ui", "client", "server", "frontend", "backend":
+		return true
+	}
+	return false
 }
 
 func normalizeNavigationTitle(title string) string {
@@ -1341,42 +1324,6 @@ func normalizeNavigationTitle(title string) string {
 		}
 	}
 	return title
-}
-
-func selectBestPublicPort(publicPorts []int, lanBaseUrl string, wanBaseUrl string, aiEnabled bool) int {
-	dedup := make(map[int]struct{}, len(publicPorts))
-	ports := make([]int, 0, len(publicPorts))
-	for _, p := range publicPorts {
-		if p <= 0 {
-			continue
-		}
-		if _, ok := dedup[p]; ok {
-			continue
-		}
-		dedup[p] = struct{}{}
-		ports = append(ports, p)
-	}
-	if len(ports) == 0 {
-		return 0
-	}
-
-	sort.Slice(ports, func(i, j int) bool {
-		return portScore(ports[i]) > portScore(ports[j])
-	})
-
-	if !aiEnabled {
-		return ports[0]
-	}
-	if strings.TrimSpace(lanBaseUrl) == "" && strings.TrimSpace(wanBaseUrl) == "" {
-		return ports[0]
-	}
-
-	for _, p := range ports {
-		if isWebPort(lanBaseUrl, wanBaseUrl, strconv.Itoa(p)) {
-			return p
-		}
-	}
-	return ports[0]
 }
 
 func portScore(p int) int {
@@ -1408,8 +1355,29 @@ func portScore(p int) int {
 }
 
 func isWebPort(lanBaseUrl string, wanBaseUrl string, port string) bool {
+	return isWebPortContext(context.Background(), lanBaseUrl, wanBaseUrl, port)
+}
+
+func isWebPortContext(ctx context.Context, lanBaseUrl string, wanBaseUrl string, port string) bool {
+	_, ok := webPortSchemeContext(ctx, lanBaseUrl, wanBaseUrl, port, "")
+	return ok
+}
+
+func probeNavigationPortChoice(ctx context.Context, choice navigationPortChoice, s settings.Settings) (string, bool) {
+	return webPortSchemeContext(ctx, s.LanUrl, s.WanUrl, strconv.Itoa(choice.Port), choice.Scheme)
+}
+
+func webPortSchemeContext(ctx context.Context, lanBaseUrl string, wanBaseUrl string, port, preferredScheme string) (string, bool) {
 	lan := buildHostUrl(lanBaseUrl, port)
 	wan := buildHostUrl(wanBaseUrl, port)
+	if preferredScheme == "http" || preferredScheme == "https" {
+		for _, target := range []*string{&lan, &wan} {
+			if endpoint, err := url.Parse(*target); err == nil && endpoint.Hostname() != "" {
+				endpoint.Scheme = preferredScheme
+				*target = endpoint.String()
+			}
+		}
+	}
 	candidates := make([]string, 0, 4)
 	if lan != "" {
 		candidates = append(candidates, lan)
@@ -1418,23 +1386,24 @@ func isWebPort(lanBaseUrl string, wanBaseUrl string, port string) bool {
 		candidates = append(candidates, wan)
 	}
 	if len(candidates) == 0 {
-		return false
+		return "", false
 	}
 	for _, u := range candidates {
-		if probeWeb(u) {
-			return true
+		if probeWebContext(ctx, u) {
+			endpoint, _ := url.Parse(u)
+			return endpoint.Scheme, true
 		}
 		if strings.HasPrefix(u, "http://") {
-			if probeWeb("https://" + strings.TrimPrefix(u, "http://")) {
-				return true
+			if probeWebContext(ctx, "https://"+strings.TrimPrefix(u, "http://")) {
+				return "https", true
 			}
 		} else if strings.HasPrefix(u, "https://") {
-			if probeWeb("http://" + strings.TrimPrefix(u, "https://")) {
-				return true
+			if probeWebContext(ctx, "http://"+strings.TrimPrefix(u, "https://")) {
+				return "http", true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 func buildHostUrl(baseUrl string, port string) string {
@@ -1454,7 +1423,7 @@ func buildHostUrl(baseUrl string, port string) string {
 	if host == "" {
 		return ""
 	}
-	u.Host = host + ":" + port
+	u.Host = net.JoinHostPort(host, port)
 	return u.String()
 }
 
@@ -1474,61 +1443,66 @@ func stripTrailingPort(raw string) string {
 }
 
 func probeWeb(target string) bool {
+	return probeWebContext(context.Background(), target)
+}
+
+// probeWebContext identifies HTTP endpoints, including authentication gates.
+// It does not assess application health or follow redirects to login providers.
+func probeWebContext(ctx context.Context, target string) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	target = strings.TrimSpace(target)
-	if target == "" {
+	if target == "" || ctx.Err() != nil {
 		return false
 	}
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
 
-	req, err := http.NewRequest(http.MethodHead, target, nil)
-	if err == nil {
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		req, err := http.NewRequestWithContext(ctx, method, target, nil)
+		if err != nil {
+			return false
+		}
 		req.Header.Set("User-Agent", "tradis-discovery/1.0")
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
 		resp, err := client.Do(req)
-		if err == nil {
-			_, _ = io.CopyN(io.Discard, resp.Body, 256)
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-				return true
-			}
-			if resp.StatusCode == http.StatusMethodNotAllowed {
-				// fallthrough to GET
-			} else {
-				return false
-			}
-		}
-	}
-
-	getReq, err := http.NewRequest(http.MethodGet, target, nil)
-	if err != nil {
-		return false
-	}
-	getReq.Header.Set("User-Agent", "tradis-discovery/1.0")
-	getReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-	resp, err := client.Do(getReq)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
-		_, _ = io.CopyN(io.Discard, resp.Body, 256)
-		return false
-	}
-	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	body := strings.TrimSpace(string(snippet))
-	if strings.HasPrefix(body, "{") {
-		lower := strings.ToLower(body)
-		if strings.Contains(ct, "application/json") && (strings.Contains(lower, "\"detail\"") && strings.Contains(lower, "not found")) {
+		if err != nil {
 			return false
 		}
+		status := resp.StatusCode
+		if method == http.MethodHead {
+			resp.Body.Close()
+			if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented {
+				continue
+			}
+		} else if status >= 200 && status < 300 {
+			ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+			snippet, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			if readErr != nil || ctx.Err() != nil {
+				return false
+			}
+			body := strings.ToLower(strings.TrimSpace(string(snippet)))
+			if strings.HasPrefix(body, "{") && strings.Contains(ct, "application/json") && strings.Contains(body, "\"detail\"") && strings.Contains(body, "not found") {
+				return false
+			}
+		} else {
+			resp.Body.Close()
+		}
+		return (status >= 200 && status < 400) || status == http.StatusUnauthorized || status == http.StatusForbidden
 	}
-	return true
+	return false
 }
 
 func probeImage(target string) bool {
@@ -1544,7 +1518,8 @@ func probeImageContext(ctx context.Context, target string) bool {
 		return false
 	}
 	client := &http.Client{
-		Timeout: 2 * time.Second,
+		Timeout:       2 * time.Second,
+		CheckRedirect: navigationIconRedirectPolicy(ctx),
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
@@ -1765,14 +1740,6 @@ func resolveFaviconIconContext(parent context.Context, lanUrl string, wanUrl str
 var faviconLinkTagRe = regexp.MustCompile(`(?is)<link\b[^>]*>`)
 var faviconAttrRe = regexp.MustCompile(`(?is)\b([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 
-func resolveFaviconFromOrigin(origin string) string {
-	return resolveFaviconFromSiteContext(context.Background(), origin)
-}
-
-func resolveFaviconFromSite(rawURL string) string {
-	return resolveFaviconFromSiteContext(context.Background(), rawURL)
-}
-
 func resolveFaviconFromSiteContext(parent context.Context, rawURL string) string {
 	if parent == nil {
 		parent = context.Background()
@@ -1861,16 +1828,13 @@ func resolveFaviconFromSiteContext(parent context.Context, rawURL string) string
 	return ""
 }
 
-func resolveFaviconFromHTML(htmlURL string) string {
-	return resolveFaviconFromHTMLContext(context.Background(), htmlURL)
-}
-
 func resolveFaviconFromHTMLContext(ctx context.Context, htmlURL string) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	client := &http.Client{
-		Timeout: 2 * time.Second,
+		Timeout:       2 * time.Second,
+		CheckRedirect: navigationIconRedirectPolicy(ctx),
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
@@ -1886,7 +1850,7 @@ func resolveFaviconFromHTMLContext(ctx context.Context, htmlURL string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.CopyN(io.Discard, resp.Body, 256)
 		return ""
 	}
@@ -1985,13 +1949,20 @@ const maxCachedNavigationIconBytes = 5 << 20
 // cacheNavigationIcon 将自动发现的远程图标保存到 Client 数据目录。
 // 这样业务容器停止后，导航图标仍由 TRADIS 自身提供。
 func cacheNavigationIcon(icon string, sourceKey string) string {
+	return cacheNavigationIconContext(context.Background(), icon, sourceKey)
+}
+
+func cacheNavigationIconContext(ctx context.Context, icon string, sourceKey string) string {
 	icon = strings.TrimSpace(icon)
 	if !isRemoteNavigationIcon(icon) {
 		return icon
 	}
 
-	data, contentType, resolvedURL, err := fetchNavigationIcon(icon)
+	data, contentType, resolvedURL, err := fetchNavigationIconContext(ctx, icon)
 	if err != nil {
+		if automatic, _ := ctx.Value(automaticNavigationIconKey{}).(bool); automatic {
+			return "container"
+		}
 		if parsed, parseErr := url.Parse(icon); parseErr == nil && strings.EqualFold(filepath.Ext(parsed.Path), ".svg") {
 			return "container"
 		}
@@ -2021,6 +1992,10 @@ func cacheNavigationIcon(icon string, sourceKey string) string {
 }
 
 func fetchNavigationIcon(rawURL string) ([]byte, string, string, error) {
+	return fetchNavigationIconContext(context.Background(), rawURL)
+}
+
+func fetchNavigationIconContext(ctx context.Context, rawURL string) ([]byte, string, string, error) {
 	candidates := []string{rawURL}
 	if runningInContainer() {
 		if fallback := dockerHostFallbackURL(rawURL); fallback != "" && fallback != rawURL {
@@ -2029,14 +2004,15 @@ func fetchNavigationIcon(rawURL string) ([]byte, string, string, error) {
 	}
 
 	httpClient := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout:       5 * time.Second,
+		CheckRedirect: navigationIconRedirectPolicy(ctx),
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
 	var lastErr error
 	for _, candidate := range candidates {
-		req, err := http.NewRequest(http.MethodGet, candidate, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
 		if err != nil {
 			lastErr = err
 			continue

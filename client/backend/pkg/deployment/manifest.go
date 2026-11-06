@@ -94,6 +94,13 @@ func redactIntent(intent Intent) (Intent, error) {
 	redacted.Source.Ref = redactSourceRef(intent.Source.Ref)
 	redacted.Source.Metadata = redactMap(intent.Source.Metadata)
 	redacted.Parameters = redactMap(intent.Parameters)
+	// Execution uses the in-memory intent and encrypted run state. Persisted
+	// presentation must never rely on guessing which env names carry secrets.
+	for _, key := range []string{"dotenv", "env"} {
+		if _, exists := redacted.Parameters[key]; exists {
+			redacted.Parameters[key] = RedactedValue
+		}
+	}
 	redacted.Options = redactMap(intent.Options)
 
 	var err error

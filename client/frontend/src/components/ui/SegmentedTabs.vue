@@ -1,12 +1,11 @@
 <template>
   <div
-    ref="rootRef"
     class="segmented-tabs"
-    :class="{ 'is-ready': ready, 'is-compact': compact }"
+    :class="{ 'is-compact': compact }"
     role="tablist"
     :aria-label="ariaLabel"
   >
-    <span class="segmented-tabs__pill" :style="pillStyle" aria-hidden="true"></span>
+    <SlidingSelectionIndicator class="segmented-tabs__pill" active-selector=".segmented-tabs__tab[aria-selected='true']" />
     <button
       v-for="option in options"
       :key="option.value"
@@ -28,7 +27,8 @@
 </template>
 
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ref } from 'vue'
+import SlidingSelectionIndicator from './SlidingSelectionIndicator.vue'
 
 const props = defineProps({
   modelValue: { type: [String, Number], required: true },
@@ -39,28 +39,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue', 'change'])
-const rootRef = ref(null)
 const tabRefs = ref([])
-const pillStyle = ref({ width: '0px', transform: 'translateX(0px)' })
-const ready = ref(false)
-let resizeObserver = null
-
-function activeIndex() {
-  return props.options.findIndex(option => option.value === props.modelValue)
-}
-
-async function syncPill(animate = true) {
-  await nextTick()
-  const index = Math.max(0, activeIndex())
-  const tab = tabRefs.value[index]
-  const root = rootRef.value
-  if (!tab || !root) return
-  pillStyle.value = {
-    width: `${tab.offsetWidth}px`,
-    transform: `translateX(${tab.offsetLeft}px)`
-  }
-  if (!animate) requestAnimationFrame(() => { ready.value = true })
-}
 
 function select(value) {
   const option = props.options.find(item => item.value === value)
@@ -84,58 +63,26 @@ function handleKeydown(value, event) {
   tabRefs.value[props.options.findIndex(option => option.value === enabled[nextIndex].value)]?.focus()
 }
 
-watch(() => [props.modelValue, props.options], () => syncPill(), { deep: true })
-
-onMounted(() => {
-  syncPill(false)
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => syncPill(false))
-    resizeObserver.observe(rootRef.value)
-  } else {
-    window.addEventListener('resize', syncPill)
-  }
-})
-
-onBeforeUnmount(() => {
-  resizeObserver?.disconnect()
-  window.removeEventListener('resize', syncPill)
-})
 </script>
 
 <style scoped>
 .segmented-tabs {
+  --selection-indicator-radius: var(--control-radius);
+  --selection-indicator-bg: var(--bg-selected);
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   padding: 3px;
   overflow-x: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--bg-secondary);
   scrollbar-width: none;
 }
 
 .segmented-tabs::-webkit-scrollbar { display: none; }
-
-.segmented-tabs__pill {
-  position: absolute;
-  top: 3px;
-  left: 0;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-sm);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.segmented-tabs.is-ready .segmented-tabs__pill {
-  transition:
-    transform var(--motion-duration-panel) var(--motion-ease-out),
-    width var(--motion-duration-panel) var(--motion-ease-out);
-}
 
 .segmented-tabs__tab {
   position: relative;
@@ -144,10 +91,10 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 30px;
+  min-height: 32px;
   padding: 0 12px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
@@ -160,13 +107,15 @@ onBeforeUnmount(() => {
 
 .segmented-tabs__tab:hover,
 .segmented-tabs__tab[aria-selected='true'] { color: var(--text-primary); }
-.segmented-tabs__tab[aria-selected='true'] { font-weight: 600; }
+.segmented-tabs__tab:hover:not(:disabled):not([aria-selected='true']) { background: var(--bg-hover); }
+.segmented-tabs__tab[aria-selected='true'] { font-weight: 600; color: var(--status-primary-fg); }
 .segmented-tabs__tab:disabled { opacity: 0.45; cursor: not-allowed; }
-.segmented-tabs__tab:focus-visible { outline: 2px solid var(--color-primary-500); outline-offset: -2px; }
-.segmented-tabs__tab small { color: var(--text-tertiary); font-size: 0.6875rem; }
+.segmented-tabs__tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.segmented-tabs__tab small { color: var(--text-tertiary); font-size: var(--text-meta-size); }
+.segmented-tabs__tab[aria-selected='true'] small { color: inherit; }
 
-.segmented-tabs.is-compact .segmented-tabs__tab { min-height: 28px; padding-inline: 10px; font-size: 0.78rem; }
-.segmented-tabs.is-compact .segmented-tabs__pill { height: 28px; }
+/* Compact is a layout hint only: every segmented control uses the Settings geometry. */
+.segmented-tabs.is-compact { flex-shrink: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   .segmented-tabs__pill,

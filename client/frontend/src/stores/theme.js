@@ -1,31 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-
-// 可用主题色（forest 默认第一）
-const themes = [
-  { id: 'forest', name: '森林绿', color: '#10b981' },
-  { id: 'ocean', name: '海洋蓝', color: '#3b82f6' },
-  { id: 'violet', name: '紫罗兰', color: '#8b5cf6' },
-  { id: 'amber', name: '琥珀橙', color: '#f59e0b' },
-  { id: 'periwinkle', name: '长春花蓝', color: '#6667ab' },
-  { id: 'magenta', name: '非凡洋红', color: '#be3455' },
-  { id: 'marsala', name: '玛萨拉红', color: '#955251' },
-  { id: 'mocha', name: '摩卡慕斯', color: '#a47764' },
-  { id: 'orchid', name: '兰紫', color: '#b565a7' },
-  { id: 'ultraviolet', name: '紫外光', color: '#5f4b8b' },
-  { id: 'tangerine', name: '橘红', color: '#f05442' },
-]
-
-// 图标库选项
-const iconLibraries = [
-  { id: 'lucide', name: 'Lucide' },
-  { id: 'tabler', name: 'Tabler' },
-]
+import { createThemeTokens, DEFAULT_THEME, themes, iconLibraries } from '@/utils/themeTokens.js'
 
 export const useThemeStore = defineStore('theme', () => {
   // State
   const isDark = ref(false)
-  const currentTheme = ref('forest')
+  const currentTheme = ref(DEFAULT_THEME)
   const currentIconLib = ref('lucide')
   const isInitialized = ref(false)
 
@@ -85,6 +65,8 @@ export const useThemeStore = defineStore('theme', () => {
 
     // 应用主题色
     html.setAttribute('data-theme', currentTheme.value)
+    const tokens = createThemeTokens(currentTheme.value, isDark.value)
+    for (const [name, value] of Object.entries(tokens)) html.style.setProperty(name, value)
   }
 
   function toggleDarkMode() {

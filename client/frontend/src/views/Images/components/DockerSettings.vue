@@ -2,17 +2,7 @@
   <Modal v-model:visible="dialogVisible" title="Docker 设置" width="700px">
     <!-- 自定义 Tabs -->
     <div class="tabs">
-      <div class="tab-headers">
-        <button
-          v-for="tab in tabs"
-          :key="tab.key"
-          class="tab-btn"
-          :class="{ active: activeTab === tab.key }"
-          @click="activeTab = tab.key"
-        >
-          {{ tab.label }}
-        </button>
-      </div>
+      <SegmentedTabs v-model="activeTab" class="tab-headers" :options="tabs.map(tab => ({ value: tab.key, label: tab.label }))" aria-label="Docker 设置分类" />
       
       <!-- 注册表 -->
       <div v-if="activeTab === 'registry'" class="tab-content">
@@ -32,13 +22,13 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="reg in registryList" :key="reg.key">
+              <tr v-for="(reg, registryKey) in registryForm.registries" :key="registryKey">
                 <td>
                   <input 
                     v-model="reg.name" 
                     class="form-input" 
                     placeholder="名称"
-                    :disabled="reg.key === 'docker.io'"
+                    :disabled="registryKey === 'docker.io'"
                   />
                 </td>
                 <td>
@@ -46,20 +36,21 @@
                     v-model="reg.url" 
                     class="form-input" 
                     placeholder="地址"
-                    :disabled="reg.key === 'docker.io'"
+                    :disabled="registryKey === 'docker.io'"
                   />
                 </td>
                 <td>
                   <input v-model="reg.username" class="form-input" placeholder="可选" />
                 </td>
                 <td>
-                  <input v-model="reg.password" type="password" class="form-input" placeholder="可选" />
+                  <SecretInput v-model="reg.password" type="password" class="form-input" :placeholder="reg.passwordSet ? '已保存，留空保留' : '可选'" />
+                  <label v-if="reg.passwordSet" class="form-hint"><SwitchToggle v-model="reg.clearPassword" aria-label="清除仓库密码" />清除已保存密码</label>
                 </td>
                 <td>
                   <button 
-                    v-if="reg.key !== 'docker.io'"
+                    v-if="registryKey !== 'docker.io'"
                     class="btn btn-text danger"
-                    @click="removeRegistry(reg.key)"
+                    @click="removeRegistry(registryKey)"
                   >
                     删除
                   </button>
@@ -76,6 +67,7 @@
       
       <!-- 镜像加速 -->
       <div v-if="activeTab === 'mirrors'" class="tab-content">
+        <p v-if="loadError" class="proxy-error" role="alert">{{ loadError }}</p>
         <div class="form-group">
           <label class="form-label">Docker Hub 加速地址</label>
           <textarea
@@ -91,36 +83,36 @@
           :environment-id="environmentId" @add="addMirror" />
         
         <div class="form-actions">
-          <button class="btn btn-primary" @click="saveMirrors">保存 Docker Hub 配置</button>
+          <p v-if="proxyMetadata.platform === 'qnap' && proxyMetadata.can_update_mirrors === false" class="proxy-notice">此设备的镜像加速配置需在 Container Station 中管理。</p>
+          <button class="btn btn-primary" :disabled="!proxyReady || proxyMetadata.can_update_mirrors === false" @click="saveMirrors">保存 Docker Hub 配置</button>
         </div>
       </div>
       
       <!-- 代理设置 -->
       <div v-if="activeTab === 'proxy'" class="tab-content">
+        <p v-if="proxyMetadata.platform === 'qnap'" class="proxy-notice" role="status">
+          QNAP Container Station · {{ proxyMetadata.pending_restart ? '配置已保存，等待重启生效' : '保存后需重启 Container Station 生效' }}
+        </p>
+        <p v-if="loadError" class="proxy-error" role="alert">{{ loadError }}</p>
         <div class="form-group">
-          <label class="checkbox-label">
-            <input v-model="proxyForm.enabled" type="checkbox" />
-            <span>启用代理</span>
-          </label>
+          <SwitchToggle v-model="proxyForm.enabled" label="启用代理" :disabled="!proxyReady || proxyLoading || proxySaving" />
         </div>
         
         <template v-if="proxyForm.enabled">
-          <div class="form-group">
-            <label class="form-label">HTTP 代理</label>
-            <input v-model="proxyForm.http" class="form-input" placeholder="例如: http://192.168.1.1:7890" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">HTTPS 代理</label>
-            <input v-model="proxyForm.https" class="form-input" placeholder="例如: http://192.168.1.1:7890" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">不代理的地址</label>
-            <input v-model="proxyForm.no" class="form-input" placeholder="例如: localhost,127.0.0.1,.local" />
-          </div>
+          <FormField label="HTTP 代理">
+            <input v-model="proxyForm.http" :disabled="!proxyReady || proxySaving" autocomplete="off" placeholder="例如: http://192.168.1.1:7890" />
+          </FormField>
+          <FormField label="HTTPS 代理">
+            <input v-model="proxyForm.https" :disabled="!proxyReady || proxySaving" autocomplete="off" placeholder="例如: http://192.168.1.1:7890" />
+          </FormField>
+          <FormField label="不代理的地址">
+            <input v-model="proxyForm.no" :disabled="!proxyReady || proxySaving" placeholder="例如: localhost,127.0.0.1,.local" />
+          </FormField>
         </template>
         
         <div class="form-actions">
-          <button class="btn btn-primary" @click="saveProxy">保存</button>
+          <ActionButton v-if="loadError" icon="refresh" :loading="proxyLoading" @click="loadSettings">重试</ActionButton>
+          <ActionButton type="primary" icon="save" :loading="proxySaving" :disabled="!proxyReady || proxyLoading" @click="saveProxy">保存</ActionButton>
         </div>
       </div>
     </div>
@@ -128,10 +120,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import SecretInput from '@/components/forms/SecretInput.vue'
+import SwitchToggle from '@/components/ui/SwitchToggle.vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import ActionButton from '@/components/ui/ActionButton.vue'
+import FormField from '@/components/forms/FormField.vue'
 import { api } from '@/utils/request.js'
 import { getRegistries, updateRegistries } from '@/api/imageRegistry.js'
 import Modal from '@/components/feedback/Modal.vue'
+import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import { useUiStore } from '@/stores/ui.js'
 import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import RegistryMirrorList from './RegistryMirrorList.vue'
@@ -177,13 +174,6 @@ const registryForm = ref({
   }
 })
 
-const registryList = computed(() => {
-  return Object.entries(registryForm.value.registries).map(([key, value]) => ({
-    key,
-    ...value
-  }))
-})
-
 const mirrorForm = ref({
   mirrors: ''
 })
@@ -194,6 +184,14 @@ const proxyForm = ref({
   https: '',
   no: ''
 })
+const proxyMetadata = ref({})
+const proxyReady = ref(false)
+const proxyLoading = ref(false)
+const proxySaving = ref(false)
+const loadError = ref('')
+let requestScope = 0
+let requestController = null
+const requestOptions = () => ({ environmentId: environmentId.value, signal: requestController?.signal, timeout: 55000 })
 
 // 添加镜像到列表
 const addMirror = (url) => {
@@ -256,10 +254,21 @@ const saveRegistries = async () => {
 
 // 加载配置
 const loadSettings = async () => {
+  requestController?.abort()
+  requestController = new AbortController()
+  const scope = ++requestScope
+  proxyReady.value = false
+  proxyLoading.value = true
+  proxySaving.value = false
+  proxyMetadata.value = {}
+  proxyForm.value = { enabled: false, http: '', https: '', no: '' }
+  loadError.value = ''
   try {
     // 加载代理和镜像加速配置
-    const proxyData = await api.images.getProxy()
+    const proxyData = await api.images.getProxy(requestOptions())
+    if (scope !== requestScope || !dialogVisible.value) return
     if (proxyData) {
+      proxyMetadata.value = proxyData
       // 镜像加速
       if (proxyData['registry-mirrors']) {
         mirrorForm.value.mirrors = proxyData['registry-mirrors'].join('\n')
@@ -268,29 +277,34 @@ const loadSettings = async () => {
       proxyForm.value.enabled = proxyData.enabled || false
       proxyForm.value.http = proxyData['HTTP Proxy'] || ''
       proxyForm.value.https = proxyData['HTTPS Proxy'] || ''
-      proxyForm.value.no = proxyData['No Proxy'] || ''
-    }
-    
-    // 加载注册表配置
-    try {
-      const registriesData = await getRegistries()
-      if (registriesData && registriesData.registries) {
-        // 确保默认仓库存在
-        if (!registriesData.registries['docker.io']) {
-          registriesData.registries['docker.io'] = {
-            name: 'Docker Hub',
-            url: 'docker.io',
-            username: '',
-            password: ''
-          }
-        }
-        registryForm.value.registries = registriesData.registries
-      }
-    } catch (e) {
-      console.log('加载注册表配置失败，使用默认值')
+      proxyForm.value.no = proxyData['No Proxy'] || (!proxyData.enabled ? proxyData.default_no_proxy : '') || ''
+      proxyReady.value = proxyData.can_update_proxy !== false
+      if (!proxyReady.value) loadError.value = proxyData.message || '设备暂不可用，请恢复连接后重试'
     }
   } catch (error) {
-    console.error('加载设置失败:', error)
+    if (scope === requestScope && !requestController?.signal.aborted) loadError.value = error.message || '读取代理配置失败，请重试'
+  } finally {
+    if (scope === requestScope) proxyLoading.value = false
+  }
+  if (scope !== requestScope || !dialogVisible.value) return
+  // 加载注册表配置
+  try {
+    const registriesData = await getRegistries()
+    if (scope !== requestScope || !dialogVisible.value) return
+    if (registriesData && registriesData.registries) {
+      // 确保默认仓库存在
+      if (!registriesData.registries['docker.io']) {
+        registriesData.registries['docker.io'] = {
+          name: 'Docker Hub',
+          url: 'docker.io',
+          username: '',
+          password: ''
+        }
+      }
+      registryForm.value.registries = registriesData.registries
+    }
+  } catch {
+    // Keep the default registry until the configuration is available.
   }
 }
 
@@ -315,6 +329,9 @@ const saveMirrors = async () => {
 
 // 保存代理设置
 const saveProxy = async () => {
+  if (!proxyReady.value || proxyLoading.value || proxySaving.value) return
+  const scope = requestScope
+  proxySaving.value = true
   try {
     const config = {
       enabled: proxyForm.value.enabled,
@@ -322,30 +339,37 @@ const saveProxy = async () => {
       'HTTPS Proxy': proxyForm.value.enabled ? proxyForm.value.https : '',
       'No Proxy': proxyForm.value.enabled ? proxyForm.value.no : ''
     }
-    await api.images.updateProxy(config)
-    uiStore.toastSuccess('代理配置已保存，请重启 Docker 服务以生效')
+    if (proxyMetadata.value.revision) config.revision = proxyMetadata.value.revision
+    const result = await api.images.updateProxy(config, requestOptions())
+    if (scope !== requestScope || !dialogVisible.value) return
+    uiStore.toastSuccess(result?.message || '代理配置已保存，请重启 Docker 服务以生效')
     dialogVisible.value = false
   } catch (error) {
-    console.error('保存失败:', error)
-    uiStore.toastError('保存失败: ' + (error.message || '未知错误'))
+    if (scope === requestScope && !requestController?.signal.aborted) {
+      uiStore.toastError('保存失败: ' + (error.message || '未知错误'))
+      if (error.status === 409) { proxyReady.value = false; loadError.value = error.message }
+    }
+  } finally {
+    if (scope === requestScope) proxySaving.value = false
   }
 }
 
-watch(dialogVisible, (val) => {
+watch([dialogVisible, environmentId], ([val]) => {
   if (val) {
     activeTab.value = props.initialTab
     loadSettings()
+  } else {
+    requestScope++
+    requestController?.abort()
   }
-})
-
-onMounted(() => {
-  if (dialogVisible.value) {
-    loadSettings()
-  }
-})
+}, { immediate: true })
+onBeforeUnmount(() => { requestScope++; requestController?.abort() })
 </script>
 
 <style scoped>
+.proxy-notice, .proxy-error { font-size: var(--text-body-size); margin-bottom: var(--space-4, 16px); }
+.proxy-notice { color: var(--text-secondary); }
+.proxy-error { color: var(--status-danger-fg); }
 /* Tabs */
 .tabs {
   margin-top: -16px;
@@ -353,30 +377,7 @@ onMounted(() => {
 
 .tab-headers {
   display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--border-subtle);
   margin-bottom: 20px;
-}
-
-.tab-btn {
-  padding: 12px 20px;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-secondary);
-  font-size: 0.875rem;
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-.tab-btn:hover {
-  color: var(--text-primary);
-}
-
-.tab-btn.active {
-  color: var(--color-primary-600);
-  border-bottom-color: var(--color-primary-500);
-  font-weight: 500;
 }
 
 .tab-content {
@@ -440,7 +441,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 36px;
+  height: var(--control-height);
   padding: 0 16px;
   border-radius: 8px;
   font-size: 0.875rem;
@@ -451,14 +452,15 @@ onMounted(() => {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  color: var(--text-inverse);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-30);
+  background: var(--action-primary-hover);
 }
+
+.btn-primary:active { background: var(--action-primary-active); }
 
 .btn-text {
   background: transparent;
@@ -468,11 +470,11 @@ onMounted(() => {
 }
 
 .btn-text:hover {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .btn-text.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .btn-text.danger:hover {
@@ -501,10 +503,14 @@ onMounted(() => {
 }
 
 .registry-table th {
+  box-sizing: border-box;
+  height: var(--table-header-height);
   background: var(--bg-tertiary);
   padding: 10px 12px;
   text-align: left;
   font-weight: 600;
+  font-size: var(--text-body-size);
+  line-height: 1.5;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-subtle);
 }

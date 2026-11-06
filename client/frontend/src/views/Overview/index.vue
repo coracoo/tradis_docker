@@ -1,5 +1,5 @@
 <template>
-  <ResourceWorkbench>
+  <ResourceWorkbench page-scroll>
     <div class="overview-page" role="main" aria-label="仪表盘概览">
     <!-- 顶部统计卡片 -->
     <section class="stats-section">
@@ -9,6 +9,7 @@
           :key="stat.key"
           class="stat-card"
           :class="`stat-${stat.type}`"
+          :data-art="stat.key"
           draggable="true"
           @dragstart="handleStatDragStart(stat.key)"
           @dragover.prevent
@@ -20,9 +21,7 @@
             <div class="stat-value">{{ statDisplayValue(stat.key) }}</div>
             <div class="stat-label">{{ stat.label }}</div>
           </div>
-          <div class="stat-icon-wrapper">
-            <DynamicIcon :name="stat.icon" :size="18" class="stat-icon" />
-          </div>
+          <div class="stat-art" aria-hidden="true" />
         </div>
       </div>
     </section>
@@ -32,7 +31,7 @@
       <DynamicIcon name="rocket" :size="20" class="onboarding-banner-icon" />
       <div class="onboarding-banner-copy">
         <strong>欢迎使用 TRADIS</strong>
-        <span>花几分钟完成初始设置：基础配置、镜像加速、部署第一个应用。</span>
+        <span>花几分钟完成初始设置：基础设置、AI 配置、镜像加速、AppStore、创建 Compose。</span>
       </div>
       <div class="onboarding-banner-actions">
         <button type="button" class="onboarding-banner-btn ghost" @click="onboarding.skip()">以后再说</button>
@@ -45,10 +44,10 @@
     <!-- 快速入口 -->
     <section class="quick-links-section">
       <h2 class="section-title">快捷入口</h2>
-      <div class="quick-links-grid">
+      <div class="quick-links-grid" :class="{ 'community-links': !isFullEdition }">
         <button v-if="isFullEdition" class="quick-link-card nas-store" @click="router.push('/nas-store')">
           <div class="quick-link-icon">
-            <DynamicIcon name="hard-drive" :size="24" />
+            <span class="overview-entry-art" data-icon="nas" aria-hidden="true" />
           </div>
           <div class="quick-link-info">
             <span class="quick-link-title">NAS 选购</span>
@@ -58,7 +57,7 @@
         </button>
         <button class="quick-link-card image-maintenance" @click="showImageMaintenance = true">
           <div class="quick-link-icon">
-            <DynamicIcon name="cloud-download" :size="24" />
+            <span class="overview-entry-art" data-icon="download" aria-hidden="true" />
           </div>
           <div class="quick-link-info">
             <span class="quick-link-title">镜像拉取维护</span>
@@ -68,7 +67,7 @@
         </button>
         <button v-if="isFullEdition" class="quick-link-card ai-maintenance" @click="router.push('/settings#ai-settings')">
           <div class="quick-link-icon">
-            <DynamicIcon name="ai" :size="24" />
+            <span class="overview-entry-art" data-icon="ai" aria-hidden="true" />
           </div>
           <div class="quick-link-info">
             <span class="quick-link-title">AI 维护</span>
@@ -78,7 +77,7 @@
         </button>
         <button class="quick-link-card onboarding-entry" @click="onboarding.start({ resume: true })">
           <div class="quick-link-icon">
-            <DynamicIcon name="compass" :size="24" />
+            <span class="overview-entry-art" data-icon="compass" aria-hidden="true" />
           </div>
           <div class="quick-link-info">
             <span class="quick-link-title">新手引导</span>
@@ -93,14 +92,19 @@
     <div class="bottom-sections">
       <!-- 左侧系统资源 -->
       <section class="resources-section">
-        <h2 class="section-title">系统资源</h2>
+        <div class="resource-section-heading">
+          <h2 class="section-title">系统资源</h2>
+          <ActionButton type="primary" size="sm" class="performance-history-button" aria-label="查看性能历史" data-open-performance-history @click="showPerformanceHistory = true">
+            <DynamicIcon name="chart" :size="14" />性能历史
+          </ActionButton>
+        </div>
         <div class="resources-card">
-          <div v-for="(res, key) in resources" :key="key" class="resource-item">
+          <div v-for="(res, key) in resources" :key="key" class="resource-item" :data-art="key">
             <div class="resource-header">
               <div class="resource-info">
-                <div class="resource-icon" :class="`icon-${key}`">
-                  <svg v-html="res.icon" width="20" height="20" viewBox="0 0 24 24"></svg>
-                </div>
+                <span class="resource-icon">
+                  <span class="resource-art overview-entry-art" :data-icon="key" aria-hidden="true" />
+                </span>
                 <span class="resource-name">{{ res.name }}</span>
               </div>
               <span class="resource-percent" :class="getUsageColorClass(res.percent)">
@@ -124,11 +128,14 @@
 
       <!-- 右侧系统事件 -->
       <section class="events-section">
-        <h2 class="section-title">
-          系统事件
-          <span class="section-subtitle">（最近 30 条）</span>
-        </h2>
+        <div class="resource-section-heading">
+          <h2 class="section-title">
+            系统事件
+            <span class="section-subtitle">（最近 30 条）</span>
+          </h2>
+        </div>
         <div class="events-card">
+          <p v-if="eventReadPartial" role="status" class="events-read-notice">部分日志未能读取，仅展示可用记录。</p>
           <div v-if="eventLogs.length === 0" class="events-empty">
               <DynamicIcon name="file-text" :size="48" />
             <p>{{ isRemoteEnvironment ? '远程设备暂不提供系统事件' : '暂无系统事件' }}</p>
@@ -145,6 +152,7 @@
                   :title="`点击复制：${log.message}`"
                   @click="copyEvent(log)"
                   @keydown.enter.prevent="copyEvent(log)"
+                  @keydown.space.prevent="copyEvent(log)"
                 >
                   <div class="event-status" :class="`status-${log.type}`">
                     <svg v-html="getEventIcon(log.type)" width="20" height="20" viewBox="0 0 24 24"></svg>
@@ -181,7 +189,9 @@
         </div>
       </section>
     </div>
+      <ContainerJumpGame />
       <DockerSettings v-model="showImageMaintenance" initial-tab="mirrors" />
+      <PerformanceHistoryDialog v-model:visible="showPerformanceHistory" :environment-id="environmentId" />
     </div>
   </ResourceWorkbench>
 </template>
@@ -190,23 +200,29 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/utils/request.js'
+import { readMetadataOf } from '@/utils/readMetadata.js'
 import settingsApi from '@/api/settings.js'
 import { formatBytes, formatTime } from '@/utils/format.js'
 import { copyToClipboard } from '@/utils/helpers.js'
+import { formatSystemEventMessage } from '@/utils/logPresentation.js'
 import { useToast } from '@/composables/useToast.js'
 import { useCountUp } from '@/composables/useAnimation.js'
 import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import { useOnboardingStore } from '@/stores/onboarding.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import ActionButton from '@/components/ui/ActionButton.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
 import DockerSettings from '@/views/Images/components/DockerSettings.vue'
 import { RemoteEnvironmentRail } from '@edition/overview-remote-environment-rail'
+import PerformanceHistoryDialog from './components/PerformanceHistoryDialog.vue'
+import ContainerJumpGame from './components/ContainerJumpGame.vue'
 
 const isFullEdition = __TRADIS_EDITION__ === 'full'
 
 const router = useRouter()
 const onboarding = useOnboardingStore()
 const showImageMaintenance = ref(false)
+const showPerformanceHistory = ref(false)
 const { environmentId, isRemoteEnvironment } = useEnvironmentContext()
 
 watch(() => onboarding.openDockerSettings, value => {
@@ -241,7 +257,7 @@ const icons = {
 const statistics = ref([
   { label: '容器总数', value: 0, icon: 'container', type: 'primary', key: 'containers' },
   { label: '运行中', value: 0, icon: 'activity', type: 'success', key: 'running' },
-  { label: '已停止', value: 0, icon: 'stop', type: 'danger', key: 'stopped' },
+  { label: '已停止', value: 0, icon: 'stop', type: 'secondary', key: 'stopped' },
   { label: '镜像总数', value: 0, icon: 'image', type: 'secondary', key: 'images' },
   { label: '卷总数', value: 0, icon: 'database', type: 'accent', key: 'volumes' },
   { label: '网络总数', value: 0, icon: 'network', type: 'primary', key: 'networks' },
@@ -250,12 +266,13 @@ const statistics = ref([
 // 资源使用数据
 const resources = ref({
   cpu: { name: 'CPU', icon: icons.cpu, percent: null, used: '—', total: '—' },
-  memory: { name: '内存', icon: icons.memory, percent: 0, used: '—', total: '—' },
-  disk: { name: '磁盘', icon: icons.disk, percent: 0, used: '—', total: '—' },
+  memory: { name: '内存', icon: icons.memory, percent: null, used: '—', total: '—' },
+  disk: { name: '磁盘', icon: icons.disk, percent: null, used: '—', total: '—' },
 })
 
 // 系统事件
 const eventLogs = ref([])
+const eventReadPartial = ref(false)
 const currentPage = ref(1)
 const pageSize = 5
 const maxEvents = 30
@@ -410,10 +427,10 @@ function normalizeSystemEvents(list) {
     if (sourceId) seenIds.add(sourceId)
 
     const timestamp = log.timestamp ?? log.time ?? ''
-    const message = log.message || ''
+    const message = formatSystemEventMessage(log.message)
     normalized.push({
       id: sourceId || `system-event-${index}-${timestamp}-${message}`,
-      type: (log.typeClass || log.type || 'info').toLowerCase(),
+      type: String(log.typeClass || log.type || 'info').toLowerCase().replace(/^danger$/, 'error'),
       time: formatTime(timestamp || new Date()),
       message,
     })
@@ -459,7 +476,7 @@ async function fetchSystemInfo() {
     setStatValue('networks', data.Networks || 0)
     
     // 更新资源使用
-    if (data.CpuSampleReady === false) {
+    if (data.CpuSampleReady === false || !Number.isFinite(data.CpuUsage)) {
       resources.value.cpu.percent = null
     } else if (data.CpuUsage !== undefined) {
       resources.value.cpu.percent = parseFloat(data.CpuUsage.toFixed(1))
@@ -470,6 +487,9 @@ async function fetchSystemInfo() {
       resources.value.memory.percent = parseFloat(memPercent.toFixed(1))
       resources.value.memory.used = formatBytes(data.MemUsage)
       resources.value.memory.total = formatBytes(data.MemTotal)
+    } else {
+      resources.value.memory.percent = null
+      resources.value.memory.used = resources.value.memory.total = '—'
     }
     
 		if (Number.isFinite(data.DiskTotal) && Number.isFinite(data.DiskUsage) && data.DiskTotal > 0) {
@@ -477,6 +497,9 @@ async function fetchSystemInfo() {
       resources.value.disk.percent = parseFloat(diskPercent.toFixed(1))
       resources.value.disk.used = formatBytes(data.DiskUsage)
       resources.value.disk.total = formatBytes(data.DiskTotal)
+    } else {
+      resources.value.disk.percent = null
+      resources.value.disk.used = resources.value.disk.total = '—'
     }
   } catch (error) {
     console.error('获取系统信息失败:', error)
@@ -490,6 +513,7 @@ async function fetchSystemEvents() {
   try {
     const data = await api.system.events()
 		if (generation !== dashboardRequestGeneration || requestedEnvironment !== environmentId.value) return
+    eventReadPartial.value = readMetadataOf(data)?.partial === true
     const list = Array.isArray(data) ? data : (data.data || [])
     
     // 过滤
@@ -505,11 +529,14 @@ async function fetchSystemEvents() {
     const lastPage = Math.max(1, Math.ceil(eventLogs.value.length / pageSize))
     if (currentPage.value > lastPage) currentPage.value = lastPage
   } catch (error) {
+    if (generation !== dashboardRequestGeneration || requestedEnvironment !== environmentId.value) return
+    eventReadPartial.value = true
     console.error('获取系统事件失败:', error)
   }
 }
 
 function resetDashboardTargetData() {
+	eventReadPartial.value = false
 	dashboardRequestGeneration += 1
 	for (const stat of statistics.value) stat.value = 0
 	for (const resource of Object.values(resources.value)) {
@@ -522,6 +549,7 @@ function resetDashboardTargetData() {
 }
 
 watch(environmentId, () => {
+	showPerformanceHistory.value = false
 	resetDashboardTargetData()
 	void Promise.all([fetchSystemInfo(), fetchSystemEvents()])
 })
@@ -578,17 +606,29 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.resource-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  margin-bottom: 12px;
+  gap: 12px;
+}
+.resource-section-heading .section-title { margin-bottom: 0; }
+.performance-history-button :deep(.btn-text) { display: inline-flex; align-items: center; gap: 6px; }
 .overview-page {
+  container: overview / inline-size;
   box-sizing: border-box;
   min-height: 0;
-  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-bottom: 22px;
-  overflow: auto;
+  gap: 28px;
+  padding-bottom: 24px;
   color: var(--resource-ink);
 }
+
+.overview-page > section,
+.bottom-sections { flex-shrink: 0; }
 
 .section-title,
 .section-subtitle {
@@ -601,14 +641,14 @@ onUnmounted(() => {
   gap: 6px;
   margin-bottom: 8px;
   color: var(--resource-ink);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 700;
   letter-spacing: 0;
 }
 
 .section-subtitle {
   color: var(--resource-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 400;
 }
 
@@ -622,17 +662,17 @@ onUnmounted(() => {
   align-items: center;
   gap: 12px;
   width: 100%;
-  margin-bottom: 12px;
+  margin-bottom: 0;
   padding: 12px 16px;
-  border: 1px solid color-mix(in srgb, var(--color-primary-500, var(--color-primary)) 35%, transparent);
+  border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--color-primary-500, var(--color-primary)) 8%, var(--bg-elevated));
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--text-primary) 6%, transparent);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
 
 .onboarding-banner-icon {
   flex: 0 0 auto;
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--status-primary-fg);
 }
 
 .onboarding-banner-copy {
@@ -645,13 +685,13 @@ onUnmounted(() => {
 
 .onboarding-banner-copy strong {
   color: var(--text-primary);
-  font-size: 0.9rem;
+  font-size: var(--text-body-size);
   font-weight: 650;
 }
 
 .onboarding-banner-copy span {
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: var(--text-body-size);
 }
 
 .onboarding-banner-actions {
@@ -669,7 +709,7 @@ onUnmounted(() => {
   background: var(--bg-elevated);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out);
@@ -685,13 +725,14 @@ onUnmounted(() => {
 }
 
 .onboarding-banner-btn.primary {
-  border-color: var(--color-primary-600, var(--color-primary));
-  background: linear-gradient(135deg, var(--color-primary-500, var(--color-primary)), var(--color-primary-700, var(--color-primary)));
-  color: var(--text-inverse, #fff);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .onboarding-banner-btn.primary:hover {
-  filter: brightness(1.04);
+
+  background: var(--action-primary-hover);
 }
 
 .stats-grid {
@@ -701,6 +742,10 @@ onUnmounted(() => {
 }
 
 .stat-card {
+  --overview-art-surface: var(--bg-elevated);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   min-width: 0;
   min-height: 72px;
   display: flex;
@@ -710,22 +755,56 @@ onUnmounted(() => {
   padding: 10px 12px;
   border: 1px solid var(--resource-line);
   border-radius: 10px;
-  background: var(--resource-surface);
+  background: var(--overview-art-surface);
   color: var(--resource-ink);
   text-align: left;
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 10px 24px color-mix(in srgb, var(--text-primary) 4%, transparent);
-  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out), transform var(--motion-duration-quick) var(--motion-ease-out);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
+  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .stat-card:hover {
   border-color: var(--resource-line-strong);
   background: var(--bg-elevated);
-  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
+.stat-art {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  background-image: url('/overview-art/business-panels-a.png');
+  background-size: 200% 300%;
+  background-repeat: no-repeat;
+  opacity: 0.9;
+  mask-image: linear-gradient(90deg, transparent 22%, #000 62%);
+  transition: opacity var(--motion-duration-quick) var(--motion-ease-out);
+}
+
+.stat-card:hover .stat-art {
+  opacity: 1;
+}
+
+.dark .stat-art {
+  opacity: 0.65;
+  filter: invert(1) hue-rotate(180deg);
+  mix-blend-mode: screen;
+}
+
+.stat-card[data-art='containers'] .stat-art { background-position: 0% 0%; }
+.stat-card[data-art='running'] .stat-art { background-position: 100% 0%; }
+.stat-card[data-art='stopped'] .stat-art { background-position: 0% 50%; }
+.stat-card[data-art='images'] .stat-art { background-position: 100% 50%; }
+.stat-card[data-art='volumes'] .stat-art { background-position: 0% 100%; }
+.stat-card[data-art='networks'] .stat-art { background-position: 100% 100%; }
+
 .stat-content {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 54%;
   min-width: 0;
 }
 
@@ -736,20 +815,19 @@ onUnmounted(() => {
 
 .stat-value {
   color: var(--resource-ink);
-  font-size: 1.2rem;
-  font-weight: 800;
-  line-height: 1;
+  font-size: var(--text-metric-size);
+  font-weight: 600;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
   margin-top: 7px;
   color: var(--resource-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
-.stat-icon-wrapper,
-.quick-link-icon,
-.resource-icon {
+.quick-link-icon {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
@@ -760,46 +838,28 @@ onUnmounted(() => {
   color: var(--resource-muted);
 }
 
-.stat-icon {
+.overview-entry-art {
   display: block;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  pointer-events: none;
 }
 
-.stat-primary .stat-icon-wrapper,
-.stat-success .stat-icon-wrapper,
-.quick-link-icon,
-.icon-disk {
-  background: var(--ops-green-soft);
-  color: var(--ops-green-strong);
-}
-
-.stat-secondary .stat-icon-wrapper {
-  background: var(--ops-muted-soft);
-  color: var(--resource-muted);
-}
-
-.stat-accent .stat-icon-wrapper,
-.icon-cpu {
-  background: var(--ops-cyan-soft);
-  color: var(--ops-cyan);
-}
-
-.stat-warning .stat-icon-wrapper,
-.icon-memory {
-  background: var(--ops-amber-soft);
-  color: var(--ops-amber);
-}
-
-.stat-danger .stat-icon-wrapper {
-  background: var(--color-danger-100);
-  color: var(--ops-red);
-}
+.quick-link-icon .overview-entry-art { width: 32px; height: 32px; }
+.overview-entry-art[data-icon='cpu'] { background-image: url('/overview-art/flat/cpu.svg'); }
+.overview-entry-art[data-icon='memory'] { background-image: url('/overview-art/flat/memory.svg'); }
+.overview-entry-art[data-icon='disk'] { background-image: url('/overview-art/flat/disk.svg'); }
+.overview-entry-art[data-icon='nas'] { background-image: url('/overview-art/flat/nas.svg'); }
+.overview-entry-art[data-icon='download'] { background-image: url('/overview-art/flat/download.svg'); }
+.overview-entry-art[data-icon='ai'] { background-image: url('/overview-art/flat/ai.svg'); }
+.overview-entry-art[data-icon='compass'] { background-image: url('/overview-art/flat/compass.svg'); }
 
 .quick-links-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(240px, 1fr));
+  grid-template-columns: 1fr;
   gap: 8px;
 }
 
@@ -817,13 +877,14 @@ onUnmounted(() => {
   color: var(--resource-ink);
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out), transform var(--motion-duration-quick) var(--motion-ease-out);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
+  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .quick-link-card:hover {
-  border-color: color-mix(in srgb, var(--resource-accent) 45%, var(--resource-line));
+  border-color: var(--border-default);
   background: var(--resource-row-hover);
-  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 .quick-link-info {
@@ -835,14 +896,14 @@ onUnmounted(() => {
 
 .quick-link-title {
   color: var(--resource-ink);
-  font-size: 0.82rem;
+  font-size: var(--text-body-size);
   font-weight: 700;
 }
 
 .quick-link-desc {
   overflow: hidden;
   color: var(--resource-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -852,7 +913,7 @@ onUnmounted(() => {
 }
 
 .bottom-sections {
-  min-height: 390px;
+  min-height: 420px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: stretch;
@@ -866,6 +927,11 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
+.events-read-notice {
+  padding: 8px 16px;
+  color: var(--text-secondary);
+}
+
 .resources-card,
 .events-card {
   min-height: 0;
@@ -873,7 +939,7 @@ onUnmounted(() => {
   border: 1px solid var(--resource-line);
   border-radius: 12px;
   background: var(--resource-panel);
-  box-shadow: 0 14px 34px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   overflow: hidden;
 }
 
@@ -884,6 +950,24 @@ onUnmounted(() => {
 .resource-item {
   padding: 14px 0;
   border-bottom: 1px solid var(--resource-line);
+}
+
+.resource-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--ops-muted-soft);
+}
+
+.resource-art {
+  display: block;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+  user-select: none;
 }
 
 .resource-item:last-child,
@@ -908,7 +992,6 @@ onUnmounted(() => {
   gap: 9px;
 }
 
-.resource-icon svg,
 .event-status svg,
 .page-btn svg {
   fill: none;
@@ -920,14 +1003,14 @@ onUnmounted(() => {
 
 .resource-name {
   color: var(--resource-ink);
-  font-size: 0.8rem;
+  font-size: var(--text-body-size);
   font-weight: 700;
 }
 
 .resource-percent {
   color: var(--ops-green-strong);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.78rem;
+  font-size: var(--text-body-size);
   font-weight: 800;
 }
 
@@ -957,7 +1040,7 @@ onUnmounted(() => {
 
 .resource-meta {
   color: var(--resource-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
 }
 
 .events-card {
@@ -973,8 +1056,8 @@ onUnmounted(() => {
 
 .events-list {
   height: 100%;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: repeat(5, minmax(0, 1fr));
 }
 
 .events-empty {
@@ -985,12 +1068,11 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   color: var(--resource-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 .event-item {
   min-height: 0;
-  flex: 1;
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
   align-items: center;
@@ -1015,15 +1097,15 @@ onUnmounted(() => {
   color: var(--resource-muted);
 }
 
-.event-status.info { background: var(--ops-cyan-soft); color: var(--ops-cyan); }
-.event-status.success { background: var(--ops-green-soft); color: var(--ops-green-strong); }
-.event-status.warning { background: var(--ops-amber-soft); color: var(--ops-amber); }
-.event-status.error { background: var(--color-danger-100); color: var(--ops-red); }
+.event-status.status-info { background: var(--status-info-bg); color: var(--status-info-fg); }
+.event-status.status-success { background: var(--ops-green-soft); color: var(--status-success-fg); }
+.event-status.status-warning { background: var(--ops-amber-soft); color: var(--status-warning-fg); }
+.event-status.status-error { background: var(--color-danger-100); color: var(--status-danger-fg); }
 
 .event-content {
   min-width: 0;
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 92px;
+  grid-template-columns: 48px minmax(0, 1fr) max-content;
   align-items: center;
   gap: 8px;
 }
@@ -1034,19 +1116,19 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--ops-muted-soft);
   color: var(--resource-muted);
-  font-size: 0.66rem;
-  font-weight: 700;
+  font-size: var(--text-meta-size);
+  font-weight: 500;
 }
 
-.event-type.info { background: var(--ops-cyan-soft); color: var(--ops-cyan); }
-.event-type.success { background: var(--ops-green-soft); color: var(--ops-green-strong); }
-.event-type.warning { background: var(--ops-amber-soft); color: var(--ops-amber); }
-.event-type.error { background: var(--color-danger-100); color: var(--ops-red); }
+.event-type.type-info { background: var(--status-info-bg); color: var(--status-info-fg); }
+.event-type.type-success { background: var(--ops-green-soft); color: var(--status-success-fg); }
+.event-type.type-warning { background: var(--ops-amber-soft); color: var(--status-warning-fg); }
+.event-type.type-error { background: var(--color-danger-100); color: var(--status-danger-fg); }
 
 .event-message {
   overflow: hidden;
-  color: var(--resource-ink);
-  font-size: 0.72rem;
+  color: var(--text-message-color);
+  font-size: var(--text-message-size);
   text-overflow: ellipsis;
   white-space: nowrap;
   border-bottom: 1px dashed transparent;
@@ -1055,7 +1137,7 @@ onUnmounted(() => {
 
 .event-item:hover .event-message,
 .event-item:focus-within .event-message {
-  color: var(--color-primary-600, var(--color-primary));
+  color: var(--text-message-color);
   border-bottom-color: var(--color-primary-400, var(--color-primary));
 }
 
@@ -1067,7 +1149,8 @@ onUnmounted(() => {
 .event-time {
   color: var(--resource-muted);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.65rem;
+  font-size: var(--text-meta-size);
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
@@ -1081,7 +1164,7 @@ onUnmounted(() => {
   padding: 0 12px;
   border-top: 1px solid var(--resource-line);
   color: var(--resource-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
 }
 
 .page-btn {
@@ -1125,10 +1208,16 @@ onUnmounted(() => {
     overflow: visible;
   }
 
-  .quick-links-grid,
   .bottom-sections {
     grid-template-columns: 1fr;
   }
+}
+
+@container overview (min-width: 520px) {
+  .quick-links-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container overview (min-width: 980px) {
+  .quick-links-grid:not(.community-links) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (max-width: 620px) {
@@ -1144,4 +1233,6 @@ onUnmounted(() => {
     display: none;
   }
 }
+
+.onboarding-banner-btn.primary:active:not(:disabled) { background: var(--action-primary-active); }
 </style>

@@ -26,6 +26,44 @@ type LocalizedCompose struct {
 	Changes     []PlanChange `json:"changes"`
 }
 
+// LocalizeComposePorts applies the same allocator used by LocalizeCompose
+// without rewriting filesystem paths. Remote NAS callers have independently
+// verified mounts; the controller's local project roots must not replace them.
+func LocalizeComposePorts(sourceYAML string, policy PortRange, overrides ComposeLocalizationOverrides) (string, []PlanChange, error) {
+	autoAllocate := policy.AutoAllocate
+	if overrides.AutoAllocatePorts != nil {
+		autoAllocate = *overrides.AutoAllocatePorts
+	}
+	if !autoAllocate {
+		return sourceYAML, nil, nil
+	}
+	document, err := parseComposeDocument(sourceYAML)
+	if err != nil {
+		return "", nil, localizationInputError("compose_invalid", err, nil)
+	}
+	allocator := newComposePortAllocator(policy, overrides.PortAvailable)
+	changes := []PlanChange{}
+	for _, name := range sortedMapKeys(document.services) {
+		service, ok := document.services[name].(map[string]any)
+		if !ok {
+			return "", nil, localizationInputError("compose_service_invalid", errors.New("Compose service must be a mapping"), map[string]any{"service": name})
+		}
+		if strings.EqualFold(strings.TrimSpace(fmt.Sprint(service["network_mode"])), "host") {
+			continue
+		}
+		localized, err := localizeComposePorts(name, service, allocator, overrides.InterpolationValues)
+		if err != nil {
+			return "", nil, err
+		}
+		changes = append(changes, localized...)
+	}
+	if len(changes) == 0 {
+		return sourceYAML, nil, nil
+	}
+	raw, err := marshalComposeDocument(document)
+	return raw, changes, err
+}
+
 func LocalizeCompose(
 	sourceYAML string,
 	profile NASProfile,

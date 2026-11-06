@@ -10,8 +10,8 @@ import (
 
 const RedactedValue = "[REDACTED]"
 
-var sensitiveKeyPattern = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|dotenv|credential|access[_-]?key|signature|(?:database|redis)[_-]?url|mongodb[_-]?(?:uri|url)|connection[_-]?string|dsn)`)
-var sensitiveAssignmentPattern = regexp.MustCompile(`(?i)(\b[a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|access[_-]?key|signature|(?:database|redis)[_-]?url|mongodb[_-]?(?:uri|url)|connection[_-]?string|dsn)[a-z0-9_.-]*\s*[:=]\s*)(?:bearer\s+)?[^\s,;&#]+`)
+var sensitiveKeyPattern = regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|dotenv|credential|access[_-]?key|signature|(?:database|redis)[_-]?url|mongodb[_-]?(?:uri|url)|connection[_-]?string|dsn|密码|口令|密钥|连接串|(?:^|[_ -])(?:pw|auth|key)(?:$|[_ -]))`)
+var sensitiveAssignmentPattern = regexp.MustCompile(`(?i)((?:[a-z0-9_.\p{Han}-]*(?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|access[_-]?key|signature|(?:database|redis)[_-]?url|mongodb[_-]?(?:uri|url)|connection[_-]?string|dsn|密码|口令|密钥|连接串)[a-z0-9_.\p{Han}-]*|\b(?:[a-z0-9_.-]+[_-])?(?:pw|auth|key))\s*[:=：]\s*)(?:bearer\s+)?[^\s,;&#]+`)
 var sensitiveQueryPattern = regexp.MustCompile(`(?i)([?&](?:password|passwd|pwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|credential|access[_-]?key|signature)=)[^&#\s]+`)
 
 // IsSensitiveKey identifies map keys and dotenv names whose values must never
@@ -23,6 +23,13 @@ func IsSensitiveKey(key string) bool {
 // RedactString removes common assignment and URL-query secret values while
 // preserving surrounding diagnostic text.
 func RedactString(value string) string {
+	// Every supported assignment needs ':' or '=', and URL query secrets
+	// need '='. Without either delimiter neither pattern can match. Avoid
+	// running both regexes (and copying large diagnostics) in that case;
+	// scan the entire string so a secret near the end is never skipped.
+	if !strings.ContainsAny(value, ":=：") {
+		return value
+	}
 	redacted := sensitiveAssignmentPattern.ReplaceAllString(value, "${1}"+RedactedValue)
 	return sensitiveQueryPattern.ReplaceAllString(redacted, "${1}"+RedactedValue)
 }
@@ -138,6 +145,9 @@ func RedactURLQuery(raw string) string {
 		return RedactString(raw)
 	}
 	query := parsed.Query()
+	if parsed.User != nil {
+		parsed.User = url.User(RedactedValue)
+	}
 	for key := range query {
 		if IsSensitiveKey(key) {
 			query.Set(key, RedactedValue)

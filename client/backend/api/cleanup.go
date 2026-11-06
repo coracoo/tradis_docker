@@ -6,7 +6,6 @@ import (
 	"dockerpanel/backend/pkg/cleanup"
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/docker"
-	"dockerpanel/backend/pkg/logging"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,11 +15,9 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/errdefs"
 	"github.com/gin-gonic/gin"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -33,16 +30,12 @@ var (
 	cleanupTaskStartMu       sync.Mutex
 	errCleanupTaskActive     = errors.New("已有空间清理任务正在运行")
 	errCleanupCandidateStale = errors.New("资源已不再符合清理条件")
-	cleanupEvaluationFlights singleflight.Group
-	cleanupEvaluationCache   struct {
-		sync.RWMutex
-		value     cleanup.Evaluation
-		expiresAt time.Time
-		valid     bool
-	}
 )
 
 type cleanupDockerClient interface {
+	ContainerList(context.Context, types.ContainerListOptions) ([]types.Container, error)
+	ImageList(context.Context, types.ImageListOptions) ([]types.ImageSummary, error)
+	NetworkInspect(context.Context, string, types.NetworkInspectOptions) (types.NetworkResource, error)
 	DiskUsage(context.Context, types.DiskUsageOptions) (types.DiskUsage, error)
 	NetworkList(context.Context, types.NetworkListOptions) ([]types.NetworkResource, error)
 	ContainerRemove(context.Context, string, types.ContainerRemoveOptions) error
@@ -71,6 +64,7 @@ type cleanupTaskRequest struct {
 func RegisterCleanupRoutes(group *gin.RouterGroup) {
 	routes := group.Group("/cleanup")
 	routes.GET("/evaluation", getCleanupEvaluation)
+	routes.GET("/state", getCleanupReadState)
 	routes.GET("/tasks", listCleanupTasks)
 	routes.POST("/tasks", startCleanupTask)
 	routes.GET("/tasks/:id", getCleanupTask)
@@ -160,7 +154,7 @@ func startCleanupTask(c *gin.Context) {
 		return
 	}
 	ctx, cancel := docker.WithCleanupTimeoutFrom(c.Request.Context())
-	evaluation, evaluationErr := collectCleanupEvaluation(ctx, cli)
+	evaluation, evaluationErr := collectCleanupEvaluation(ctx, cli, request.Items...)
 	cancel()
 	_ = cli.Close()
 	if evaluationErr != nil {
@@ -181,7 +175,10 @@ func startCleanupTask(c *gin.Context) {
 		respondError(c, http.StatusInternalServerError, "创建空间清理任务失败", err)
 		return
 	}
-	go runCleanupTask(taskID, request)
+	if !launchLocalTask(taskID, docker.GetTimeoutConfig().Long, func(ctx context.Context) { runCleanupTaskWithContext(ctx, taskID, request) }) {
+		rejectClosingTask(c)
+		return
+	}
 	c.JSON(http.StatusAccepted, gin.H{"taskId": taskID, "status": "pending"})
 }
 
@@ -192,6 +189,12 @@ func cleanupTaskEvents(c *gin.Context) {
 func runCleanupTask(taskID string, request cleanupTaskRequest) {
 	ctx, cancel := docker.WithLongTimeout()
 	defer cancel()
+	runCleanupTaskWithContext(ctx, taskID, request)
+}
+
+func runCleanupTaskWithContext(ctx context.Context, taskID string, request cleanupTaskRequest) {
+	invalidateCleanupReadState()
+	defer invalidateCleanupReadState()
 	seq := int64(0)
 	appendLog := func(kind, message string) {
 		seq++
@@ -222,7 +225,7 @@ func runCleanupTask(taskID string, request cleanupTaskRequest) {
 	}
 	defer cli.Close()
 
-	evaluation, err := collectCleanupEvaluation(ctx, cli)
+	evaluation, err := collectCleanupEvaluation(ctx, cli, request.Items...)
 	if err != nil {
 		appendLog("error", "重新评估失败："+err.Error())
 		finish("error", emptyCleanupResult(), err.Error())
@@ -248,129 +251,119 @@ func runCleanupTask(taskID string, request cleanupTaskRequest) {
 	finish(status, result, errText)
 }
 
-func collectCleanupEvaluation(ctx context.Context, cli cleanupDockerClient) (cleanup.Evaluation, error) {
-	usage, err := cli.DiskUsage(ctx, types.DiskUsageOptions{Types: []types.DiskUsageObject{
-		types.ContainerObject,
-		types.ImageObject,
-		types.BuildCacheObject,
-	}})
-	if err != nil {
-		if !dockerDiskUsageCompatibilityError(err) {
-			return cleanup.Evaluation{}, err
-		}
-		usage, err = cli.DiskUsage(ctx, types.DiskUsageOptions{})
-		if err != nil {
-			return cleanup.Evaluation{}, err
-		}
-	} else {
-		volumeCtx, cancel := context.WithTimeout(ctx, cleanupVolumeSizeTimeout)
-		volumeUsage, volumeErr := cli.DiskUsage(volumeCtx, types.DiskUsageOptions{Types: []types.DiskUsageObject{types.VolumeObject}})
-		cancel()
-		if volumeErr == nil {
-			usage.Volumes = volumeUsage.Volumes
-		} else {
-			if ctx.Err() != nil {
-				return cleanup.Evaluation{}, ctx.Err()
-			}
-			listed, listErr := cli.VolumeList(ctx, volume.ListOptions{
-				Filters: filters.NewArgs(filters.Arg("dangling", "true")),
-			})
-			if listErr != nil {
-				return cleanup.Evaluation{}, fmt.Errorf("读取数据卷列表失败: %w", listErr)
-			}
-			usage.Volumes = listed.Volumes
-			logging.Warn("Docker volume size scan incomplete; using metadata-only fallback", "error", volumeErr)
-		}
+// Live eligibility checks use metadata and references, never a capacity walk.
+// Build-cache pruning itself atomically decides which cache remains unused.
+func collectCleanupEvaluation(ctx context.Context, cli cleanupDockerClient, selections ...cleanup.Selection) (cleanup.Evaluation, error) {
+	wanted := map[cleanup.Category]bool{}
+	for _, item := range selections {
+		wanted[item.Category] = true
 	}
-	networks, err := cli.NetworkList(ctx, types.NetworkListOptions{})
+	all := len(selections) == 0
+	readCtx, cancel := docker.WithShortTimeoutFrom(ctx)
+	containers, err := cli.ContainerList(readCtx, types.ContainerListOptions{All: true, Size: false})
+	cancel()
 	if err != nil {
 		return cleanup.Evaluation{}, err
 	}
-	protectedIDs := make(map[string]struct{})
-	protectedNames := make(map[string]struct{})
-	selfID, selfName := cleanupProtectedIdentity()
-	if selfID = strings.TrimSpace(selfID); selfID != "" {
-		protectedIDs[selfID] = struct{}{}
-	}
-	if selfName = strings.TrimPrefix(strings.TrimSpace(selfName), "/"); selfName != "" {
-		protectedNames[selfName] = struct{}{}
-	}
-	for _, item := range usage.Containers {
-		if item == nil {
-			continue
-		}
-		name := cleanupContainerName(*item)
-		if isSelfOrProtectedContainer(item.ID, name, item.Image, item.Labels) {
-			protectedIDs[item.ID] = struct{}{}
-			if name != "" {
-				protectedNames[name] = struct{}{}
-			}
-		}
-	}
-	return cleanup.Evaluate(cleanup.Snapshot{
-		EvaluatedAt: time.Now(), DiskUsage: usage, Networks: networks,
-		ProtectedContainerIDs: protectedIDs, ProtectedContainerNames: protectedNames,
-	}), nil
-}
-
-func cachedCleanupEvaluation(ctx context.Context, force bool) (cleanup.Evaluation, error) {
-	if !force {
-		if evaluation, ok := readCleanupEvaluationCache(time.Now()); ok {
-			return evaluation, nil
-		}
-	}
-	result := cleanupEvaluationFlights.DoChan("local", func() (any, error) {
-		if !force {
-			if evaluation, ok := readCleanupEvaluationCache(time.Now()); ok {
-				return evaluation, nil
-			}
-		}
-		scanCtx, cancel := docker.WithCleanupTimeoutFrom(context.Background())
-		defer cancel()
-		cli, err := cleanupDockerClientFactory()
-		if err != nil {
-			return cleanup.Evaluation{}, fmt.Errorf("连接 Docker 失败: %w", err)
-		}
-		defer cli.Close()
-		evaluation, err := collectCleanupEvaluation(scanCtx, cli)
+	snapshot := cleanupReadContainerSnapshot(containers)
+	if all || wanted[cleanup.CategoryUnusedImage] || wanted[cleanup.CategoryDanglingImage] {
+		readCtx, cancel := docker.WithShortTimeoutFrom(ctx)
+		images, err := cli.ImageList(readCtx, types.ImageListOptions{})
+		cancel()
 		if err != nil {
 			return cleanup.Evaluation{}, err
 		}
-		writeCleanupEvaluationCache(evaluation, time.Now().Add(cleanupEvaluationCacheTTL))
-		return evaluation, nil
-	})
-	select {
-	case <-ctx.Done():
-		return cleanup.Evaluation{}, ctx.Err()
-	case call := <-result:
-		if call.Err != nil {
-			return cleanup.Evaluation{}, call.Err
+		for i := range images {
+			snapshot.DiskUsage.Images = append(snapshot.DiskUsage.Images, &images[i])
 		}
-		return call.Val.(cleanup.Evaluation), nil
+	}
+	if all || wanted[cleanup.CategoryUnusedVolume] {
+		readCtx, cancel := docker.WithShortTimeoutFrom(ctx)
+		volumes, err := cli.VolumeList(readCtx, volume.ListOptions{})
+		cancel()
+		if err != nil {
+			return cleanup.Evaluation{}, err
+		}
+		snapshot.DiskUsage.Volumes = volumes.Volumes
+	}
+	if all || wanted[cleanup.CategoryUnusedNetwork] {
+		readCtx, cancel := docker.WithShortTimeoutFrom(ctx)
+		networks, err := cli.NetworkList(readCtx, types.NetworkListOptions{})
+		if err != nil {
+			cancel()
+			return cleanup.Evaluation{}, err
+		}
+		referenced := map[string]bool{}
+		for _, container := range containers {
+			if container.NetworkSettings != nil {
+				for name, endpoint := range container.NetworkSettings.Networks {
+					referenced[name] = true
+					if endpoint != nil {
+						referenced[endpoint.NetworkID] = true
+					}
+				}
+			}
+		}
+		for _, network := range networks {
+			if !cleanupReadLocalCustomNetwork(network) || referenced[network.ID] || referenced[network.Name] {
+				continue
+			}
+			inspected, err := cli.NetworkInspect(readCtx, network.ID, types.NetworkInspectOptions{})
+			if err != nil {
+				cancel()
+				return cleanup.Evaluation{}, err
+			}
+			if inspected.ID == network.ID && cleanupReadLocalCustomNetwork(inspected) && len(inspected.Containers) == 0 {
+				snapshot.Networks = append(snapshot.Networks, inspected)
+			}
+		}
+		cancel()
+	}
+	if wanted[cleanup.CategoryBuildCache] {
+		snapshot.DiskUsage.BuildCache = []*types.BuildCache{{ID: cleanup.BuildCacheAggregateID, Size: -1}}
+	}
+	snapshot.EvaluatedAt = time.Now()
+	evaluation := cleanup.Evaluate(snapshot)
+	for i := range evaluation.Categories {
+		for j := range evaluation.Categories[i].Items {
+			item := &evaluation.Categories[i].Items[j]
+			if item.SizeState != cleanup.SizeNotApplicable {
+				item.SizeState = cleanup.SizeUnknown
+				item.SizeBytes = 0
+			}
+		}
+	}
+	return evaluation, nil
+}
+
+// Compatibility endpoint uses the same inventory as /cleanup/state, /images and
+// /system/disk-usage; it no longer owns a second singleflight/cache/scanner.
+func cachedCleanupEvaluation(ctx context.Context, force bool) (cleanup.Evaluation, error) {
+	state := cleanupProgressiveState
+	state.read("", force)
+	readCtx, cancel := docker.WithShortTimeoutFrom(ctx)
+	defer cancel()
+	for {
+		state.mu.Lock()
+		if len(state.inventory.Updated) > 0 || state.evaluation.Summary.CandidateCount > 0 {
+			value := cloneCleanupReadEvaluation(state.evaluation)
+			state.mu.Unlock()
+			return value, nil
+		}
+		changed, running := state.changed, state.job != nil
+		state.mu.Unlock()
+		if !running {
+			return cleanup.Evaluation{}, errors.New("Docker 资源清单未取得，请稍后重试")
+		}
+		select {
+		case <-changed:
+		case <-readCtx.Done():
+			return cleanup.Evaluation{}, readCtx.Err()
+		}
 	}
 }
 
-func readCleanupEvaluationCache(now time.Time) (cleanup.Evaluation, bool) {
-	cleanupEvaluationCache.RLock()
-	defer cleanupEvaluationCache.RUnlock()
-	return cleanupEvaluationCache.value, cleanupEvaluationCache.valid && now.Before(cleanupEvaluationCache.expiresAt)
-}
-
-func writeCleanupEvaluationCache(evaluation cleanup.Evaluation, expiresAt time.Time) {
-	cleanupEvaluationCache.Lock()
-	cleanupEvaluationCache.value = evaluation
-	cleanupEvaluationCache.expiresAt = expiresAt
-	cleanupEvaluationCache.valid = true
-	cleanupEvaluationCache.Unlock()
-}
-
-func invalidateCleanupEvaluationCache() {
-	cleanupEvaluationCache.Lock()
-	cleanupEvaluationCache.value = cleanup.Evaluation{}
-	cleanupEvaluationCache.expiresAt = time.Time{}
-	cleanupEvaluationCache.valid = false
-	cleanupEvaluationCache.Unlock()
-}
+func invalidateCleanupEvaluationCache() { invalidateCleanupReadState() }
 
 func cleanupEvaluationHTTPStatus(err error) int {
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -428,6 +421,8 @@ func executeCleanupItems(ctx context.Context, cli cleanupDockerClient, items []c
 		} else if item.SizeState == cleanup.SizeKnown {
 			result.SpaceReclaimed += item.SizeBytes
 			result.SpaceReclaimedEstimated = true
+		} else {
+			result.SpaceReclaimedEstimated = true
 		}
 		cleanupLog(appendLog, "success", "已清理 "+item.Name)
 	}
@@ -449,6 +444,19 @@ func executeCleanupItem(ctx context.Context, cli cleanupDockerClient, item clean
 		_, err := cli.ImageRemove(ctx, item.ID, types.ImageRemoveOptions{Force: false, PruneChildren: false})
 		return -1, err
 	case cleanup.CategoryStoppedContainer:
+		releaseCleanup, allowed := acquireContainerCleanupLease()
+		if !allowed {
+			return -1, fmt.Errorf("容器正在迁移或等待恢复，暂不能清理")
+		}
+		defer releaseCleanup()
+		release, acquired := acquireContainerUpdateLease(item.ID)
+		if !acquired || isContainerMigrationTarget(item.ID) {
+			if acquired {
+				release()
+			}
+			return -1, fmt.Errorf("容器已有操作正在执行")
+		}
+		defer release()
 		return -1, cli.ContainerRemove(ctx, item.ID, types.ContainerRemoveOptions{Force: false, RemoveVolumes: false})
 	case cleanup.CategoryUnusedNetwork:
 		return 0, cli.NetworkRemove(ctx, item.ID)

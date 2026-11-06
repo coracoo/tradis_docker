@@ -1,0 +1,109 @@
+{
+  "schemaVersion": 1,
+  "verifiedAt": "2026-10-25",
+  "reviewIntervalDays": 90,
+  "sources": [
+    {"id":"docker-engine","title":"Docker Engine daemon configuration","url":"https://docs.docker.com/engine/daemon/","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"docker-daemon-proxy","title":"Docker daemon proxy configuration and precedence","url":"https://docs.docker.com/engine/daemon/proxy/","kind":"vendor-doc","checkedAt":"2026-10-30"},
+    {"id":"docker-socket","title":"Docker dockerd reference","url":"https://docs.docker.com/reference/cli/dockerd/","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"linuxserver-identity","title":"LinuxServer: Understanding PUID and PGID","url":"https://docs.linuxserver.io/general/understanding-puid-and-pgid/","kind":"image-doc","checkedAt":"2026-10-25"},
+    {"id":"fnos-env","title":"fnOS application environment variables","url":"https://developer.fnnas.com/docs/core-concepts/environment-variables/","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"fnos-resources","title":"fnOS application resources","url":"https://developer.fnnas.com/docs/core-concepts/resource/","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"fnos-skill","title":"fnOS Skill file/user references; manifest 0.1.1, distribution filename version unverified","url":"https://iso.liveupdate.fnnas.com/ai_labs/trim_cli/fnos-skill-v0.5.1.zip","kind":"vendor-artifact-version-unverified","checkedAt":"2026-10-25","revision":"reference/file.md, reference/user.md, reference/log.md; local manifest 0.1.1"},
+    {"id":"zos-skill","title":"ZSpace NAS agent toolkit","url":"https://img.zconnect.cn/desktop/skill/zspace-nas-agent-toolkit-v0.1.4.zip","kind":"vendor-artifact","checkedAt":"2026-10-25","revision":"v0.1.4","sha256":"d997fb3868def3006726bad6e6f4a54d7e200bb157b7e73e4e67f70c45cd40c3"},
+    {"id":"tradis-zos-host-contract","title":"TRADIS ZOS host mount observation contract; actual paths require target inspection","kind":"runtime-contract","checkedAt":"2026-10-25"},
+    {"id":"tradis-default-policy","title":"TRADIS default preferences: saved target settings before observations and platform candidates","kind":"application-policy","checkedAt":"2026-10-25"},
+    {"id":"qnap-container-share","title":"QNAP: moving Container Station","url":"https://www.qnap.com/en-us/how-to/faq/article/i-need-to-move-container-station-to-another-volume-keeping-the-installed-containers","kind":"vendor-doc","checkedAt":"2026-10-25","revision":"FAQ 2022-03-30"},
+    {"id":"qnap-public-share","title":"QTS default shared folders","url":"https://docs.qnap.com/operating-system/qts/4.5.x/en-us/GUID-CC9C2CBE-BB12-4579-B4E1-C00DBC4B291D.html","kind":"vendor-doc","checkedAt":"2026-10-25","revision":"QTS 4.5.x"},
+    {"id":"qnap-share-path","title":"QNAP community: bind volume example","url":"https://community.qnap.com/t/bind-volume-not-showing-in-container-station-application/5030/5","kind":"community-observed","checkedAt":"2026-10-25"},
+    {"id":"qnap-architecture","title":"QNAP Container Station 3 tutorial","url":"https://www.qnap.com/en/how-to/tutorial/article/how-to-use-container-station-3","kind":"vendor-doc","checkedAt":"2026-10-25","revision":"Container Station 3"},
+    {"id":"qnap-container-proxy","title":"QNAP community: Container Station Docker Hub proxy, reported by the device owner","url":"https://community.qnap.com/t/container-station-docker-hub-ipv6/6711","kind":"community-observed","checkedAt":"2026-10-30","revision":"2026-08-28 report; Docker 27.1.2-qnap8; verify the installed package"},
+    {"id":"synology-worker","title":"Synology Docker worker","url":"https://help.synology.com/developer-guide/resource_acquisition/docker.html","kind":"vendor-doc","checkedAt":"2026-10-25","revision":"DSM 7.0+; worker package constraints apply"},
+    {"id":"synology-package-fhs","title":"Synology package filesystem hierarchy","url":"https://help.synology.com/developer-guide/integrate_dsm/fhs.html","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"synology-daemon-old","title":"Synology community: DSM Docker daemon configuration","url":"https://community.synology.com/enu/forum/17/post/114108","kind":"community-observed","checkedAt":"2026-10-25","revision":"DSM 6.1.5; 2018 user report"},
+    {"id":"synology-daemon-current","title":"Synology community: ContainerManager daemon configuration","url":"https://community.synology.com/enu/forum/72/post/187830","kind":"community-observed","checkedAt":"2026-10-25","revision":"2024 user report; package/version must be inspected"},
+    {"id":"ugos-mounts","title":"UGOS Docker mount paths","url":"https://support.ugnas.com/detail/article/zh-CN/487","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"ugos-storage","title":"UGOS Docker real paths and permissions","url":"https://support.ugnas.com/detail/article/zh-CN/611","kind":"vendor-doc","checkedAt":"2026-10-25"},
+    {"id":"ugos-capability","title":"UGOS Pro Docker model availability","url":"https://support.ugnas.com/detail/article/zh-CN/772","kind":"vendor-doc","checkedAt":"2026-10-25"}
+  ],
+  "commonFacts": [
+    {"id":"docker.socket.unix","kind":"socket","value":"/var/run/docker.sock","applicability":"Rootful Linux Docker Engine default; -H, rootless and vendor packaging can change the endpoint","evidenceLevel":"vendor-doc","sourceIds":["docker-socket"],"requiresObservation":true,"notes":"Installation example only. A socket bind marked :ro does not make Docker API operations read-only."},
+    {"id":"docker.daemon.regular","kind":"daemon-config","value":"/etc/docker/daemon.json","applicability":"Regular Docker Engine; an explicit dockerd --config-file takes precedence","evidenceLevel":"vendor-doc","sourceIds":["docker-engine"],"requiresObservation":true},
+    {"id":"docker.daemon.rootless","kind":"daemon-config","value":"${XDG_CONFIG_HOME:-~/.config}/docker/daemon.json","applicability":"Rootless Docker Engine; inspect the target daemon context","evidenceLevel":"vendor-doc","sourceIds":["docker-engine"],"requiresObservation":true},
+    {"id":"docker.storage.separation","kind":"storage-policy","value":"Compose project root, application bind data, daemon configuration and Docker data-root are separate locations","applicability":"All supported targets","evidenceLevel":"vendor-doc","sourceIds":["docker-engine"],"requiresObservation":true},
+    {"id":"image.identity.puid-pgid","kind":"identity-policy","value":"No universal NAS PUID/PGID; read the intended target account UID/GID and check the image supports these variables","applicability":"LinuxServer and images explicitly documenting PUID/PGID; other images may use user or their own settings","evidenceLevel":"image-doc","sourceIds":["linuxserver-identity"],"requiresObservation":true,"notes":"1000 is an example, not a platform invariant. Do not substitute the controller UID or a sudo/root observer identity."},
+    {"id":"docker.architecture.target","kind":"architecture-policy","value":"Use the selected target Docker Engine OS/architecture/variant; each service image must support it","applicability":"All supported targets; no automatic emulation assumption","evidenceLevel":"vendor-doc","sourceIds":["qnap-architecture"],"requiresObservation":true}
+  ],
+  "profiles": [
+    {
+      "id":"fnos","name":"飞牛 fnOS","aliases":["fn","fn-os","飞牛","飞牛os"],
+      "projectRootTemplate":"/vol{volume}/{uid}/docker",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],"daemonConfigCandidates":["/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"fnos.storage.user-root","kind":"storage-root","value":"/vol{volume}/{uid}/...","applicability":"fnOS mainland Skill file/user contract; the volume and session UID are target observations","evidenceLevel":"vendor-artifact-version-unverified","sourceIds":["fnos-skill","fnos-env"],"requiresObservation":true,"notes":"Use lower-case vol. Neither volume 1 nor UID 1000 is guaranteed; external storage /vol00 follows another namespace. A docker child is an application project-directory preference, not a fixed system folder."},
+        {"id":"fnos.identity.application","kind":"identity-policy","value":"TRIM_UID/TRIM_GID differ from TRIM_RUN_UID/TRIM_RUN_GID","applicability":"fnOS FPK application environment; these are not necessarily present in a Docker container","evidenceLevel":"vendor-doc","sourceIds":["fnos-env"],"requiresObservation":true},
+        {"id":"fnos.storage.authorization","kind":"permission-policy","value":"TRIM_DATA_ACCESSIBLE_PATHS and TRIM_DATA_SHARE_PATHS identify the application's authorized/shared directories","applicability":"fnOS FPK resource contract; native shared paths can use Windows ACL","evidenceLevel":"vendor-doc","sourceIds":["fnos-env","fnos-resources"],"requiresObservation":true,"notes":"A path convention or POSIX UID/GID alone does not establish access permission."}
+      ]
+    },
+    {
+      "id":"zos","name":"极空间 ZOS","aliases":["zspace","极空间","极空间zos"],
+      "projectRootTemplate":"/tmp/zfsv{version}/{disk}/{account}/data/docker",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],"daemonConfigCandidates":["/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"zos.storage.api-root","kind":"api-path","value":"/sata1/my/data (example only)","applicability":"ZSpace NAS toolkit v0.1.4; discover actual roots with file space","evidenceLevel":"vendor-artifact","sourceIds":["zos-skill"],"requiresObservation":true,"notes":"my is an API account context. It cannot be copied into a native host bind path."},
+        {"id":"zos.storage.host-root","kind":"storage-root","value":"/tmp/zfsv{version}/{disk}/{account}/data or observed /tmp/zfs{version}/...","applicability":"TRADIS target mount observations, not a universal vendor path guarantee","evidenceLevel":"runtime-contract","sourceIds":["tradis-zos-host-contract"],"requiresObservation":true,"notes":"Resolve actual disk/account segments from target mapping. A docker child is an application preference; reuse an existing project directory first. Do not replace with the controller /project or infer persistence from the /tmp prefix."},
+        {"id":"zos.skill.docker-capability","kind":"capability-policy","value":"The v0.1.4 toolkit inventory does not establish Docker lifecycle write authority","applicability":"Only inspected toolkit v0.1.4; recheck when the official tool inventory changes","evidenceLevel":"vendor-artifact","sourceIds":["zos-skill"],"requiresObservation":true,"notes":"Use actual tool declarations and target grants; fall back to an authorized Agent/SSH connection when Docker is absent."},
+        {"id":"zos.compose.registration","kind":"registration-policy","value":"A Compose file placed in an arbitrary directory is not proof of registration in the NAS Docker UI","applicability":"ZOS; no official universal automatic-discovery contract confirmed","evidenceLevel":"unknown","sourceIds":["zos-skill"],"requiresObservation":true,"notes":"Reuse existing target-native project paths and registration behavior."}
+      ]
+    },
+    {
+      "id":"qnap","name":"威联通 QNAP","aliases":["qts","quts","quts hero","威联通"],
+      "projectRootTemplate":"/share/Container",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],"daemonConfigCandidates":["/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"qnap.storage.container-share","kind":"share","value":"Container","applicability":"Container Station installation default; share name and volume are configurable","evidenceLevel":"vendor-doc","sourceIds":["qnap-container-share"],"requiresObservation":true},
+        {"id":"qnap.storage.compose-root","kind":"project-root","value":"/share/{share}","applicability":"Target-native shared path candidate; prefer the discovered Container share","evidenceLevel":"community-observed","sourceIds":["qnap-share-path","qnap-container-share"],"requiresObservation":true,"notes":"Physical /share/CACHEDEV*_DATA paths and canonical share aliases can refer to the same storage. Reuse saved/native mapping."},
+        {"id":"qnap.storage.public-share","kind":"permission-policy","value":"Public is a default share, not a universal writable application root","applicability":"QTS 4.5.x default shared-folder documentation","evidenceLevel":"vendor-doc","sourceIds":["qnap-public-share"],"requiresObservation":true,"notes":"The documented default permission is Read Only. Current ACLs and later versions require inspection."},
+        {"id":"qnap.docker.proxy.launcher","kind":"daemon-launcher","value":"{containerStationInstallPath}/script/run-docker.sh","applicability":"QNAP Container Station versions using this dockerd launcher; inspect the current target package","evidenceLevel":"community-observed","sourceIds":["qnap-container-proxy"],"requiresObservation":true,"notes":"Resolve container-station Install_Path in /etc/config/qpkg.conf on the target, then verify the launcher. /share/CACHEDEV1_DATA/.qpkg/container-station/script/run-docker.sh is an example; CACHEDEV2_DATA or other volumes are possible. System proxy or shell curl success does not prove Docker pull uses that proxy. Do not assume /etc/docker/daemon.json or systemd controls this package."},
+        {"id":"qnap.docker.proxy.environment","kind":"daemon-proxy","value":"Export http_proxy, https_proxy and no_proxy before exec dockerd $DOCKER_OPTS in the verified launcher","applicability":"The actual launcher must pass these variables to dockerd; existing daemon flags/configuration can override them","evidenceLevel":"community-observed","sourceIds":["qnap-container-proxy","docker-daemon-proxy"],"requiresObservation":true,"notes":"This is the daemon outbound proxy, not registry-mirrors or a reverse proxy. Retain the existing bypass list and include the required loopback/LAN destinations; align conflicting uppercase/lowercase variables. Back up the original script, retain permissions, update once and syntax-check before applying. Never expose credential-bearing proxy URLs."},
+        {"id":"qnap.docker.proxy.restart","kind":"service-lifecycle","value":"/etc/init.d/container-station.sh restart","applicability":"Only after the verified target launcher change and an authorized Container Station restart","evidenceLevel":"community-observed","sourceIds":["qnap-container-proxy","docker-daemon-proxy"],"requiresObservation":true,"notes":"Restart can interrupt all managed containers, including TRADIS and its agent. Validate effective daemon proxy and an authorized image pull after reconnection; a saved script alone is not success. Package upgrades or GUI stop/start may replace the script; recheck without automatically restarting. Preserve a recovery copy and report pending verification after connection loss."}
+      ]
+    },
+    {
+      "id":"synology","name":"群晖 Synology","aliases":["dsm","群晖"],
+      "projectRootTemplate":"/volume{volume}/docker",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],
+      "daemonConfigCandidates":["/var/packages/ContainerManager/etc/dockerd.json","/var/packages/Docker/etc/dockerd.json","/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"synology.storage.docker-share","kind":"project-root","value":"/volume{volume}/docker","applicability":"Synology Docker worker DSM 7.0+; use actual installed volume/share","evidenceLevel":"vendor-doc","sourceIds":["synology-worker"],"requiresObservation":true,"notes":"Use lower-case volume; volume1 is an example rather than a fixed location."},
+        {"id":"synology.storage.package","kind":"package-path","value":"/var/packages/{package}/target and /volume{volume}/@appdata/{package}","applicability":"Synology package FHS; symlinks and package version determine the actual location","evidenceLevel":"vendor-doc","sourceIds":["synology-package-fhs","synology-worker"],"requiresObservation":true},
+        {"id":"synology.daemon.package","kind":"daemon-config","value":"/var/packages/ContainerManager/etc/dockerd.json or /var/packages/Docker/etc/dockerd.json","applicability":"Community observations for different Docker/ContainerManager generations","evidenceLevel":"community-observed","sourceIds":["synology-daemon-current","synology-daemon-old"],"requiresObservation":true,"notes":"Diagnostic candidates only. Inspect the running dockerd --config-file and symlinks; do not write a guessed /Volume1/... config."}
+      ]
+    },
+    {
+      "id":"ugos","name":"绿联 UGOS","aliases":["ugreen","ugos pro","绿联","绿联云"],
+      "projectRootTemplate":"/volume{volume}/docker",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],"daemonConfigCandidates":["/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"ugos.storage.shared","kind":"project-root","value":"/volume{volume}/{share}","applicability":"UGOS Pro official mount guidance; current firmware and actual shared folder determine the path","evidenceLevel":"vendor-doc","sourceIds":["ugos-mounts","ugos-storage"],"requiresObservation":true,"notes":"Copy the real path from file properties. /volume1 and /volume3 are both examples; use a discovered shared docker directory when available."},
+        {"id":"ugos.storage.personal","kind":"permission-policy","value":"Personal-directory Docker support is version dependent and currently unresolved","applicability":"Official articles 487 and 611 have conflicting personal-path guidance without firmware boundaries","evidenceLevel":"conflicting-vendor-doc","sourceIds":["ugos-mounts","ugos-storage"],"requiresObservation":true,"notes":"Prefer verified shared folders. Do not turn /home/{user} into a default bind mount."},
+        {"id":"ugos.identity.root-example","kind":"identity-policy","value":"PUID=0/PGID=0 in troubleshooting is not the normal application-account default","applicability":"UGOS article 611 examples; variable support is image specific","evidenceLevel":"vendor-doc","sourceIds":["ugos-storage"],"requiresObservation":true,"notes":"No automatic root escalation or replacement of existing user/ACL configuration."},
+        {"id":"ugos.capability.model","kind":"capability-policy","value":"Docker availability and CPU architecture depend on the individual NAS model","applicability":"UGOS Pro model support; e.g. DH2300 4GB currently lacks Docker support","evidenceLevel":"vendor-doc","sourceIds":["ugos-capability"],"requiresObservation":true}
+      ]
+    },
+    {
+      "id":"generic","name":"通用 Linux NAS","aliases":["","linux","generic-nas","通用nas","通用 nas","ssh"],
+      "projectRootTemplate":"/path/to/projects",
+      "projectRootTemplateKind":"application-recommendation",
+      "dockerSockets":["/var/run/docker.sock"],"daemonConfigCandidates":["/etc/docker/daemon.json"],
+      "facts":[
+        {"id":"generic.storage.explicit","kind":"preference-policy","value":"Use the saved host project root or an explicitly observed target directory","applicability":"Unidentified/generic Linux NAS; no vendor-specific volume inference","evidenceLevel":"application-policy","sourceIds":["tradis-default-policy"],"requiresObservation":true}
+      ]
+    }
+  ]
+}

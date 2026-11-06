@@ -84,6 +84,14 @@ func main() {
 		return
 	}
 
+	if err := api.ConfigureClientAuthentication(); err != nil {
+		logging.Error("client authentication configuration rejected", "error", err)
+		os.Exit(1)
+	}
+	if os.Getenv("GIN_MODE") == "release" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
 	// 设置数据目录
 	dataDir := settings.GetDataDir()
 	logging.Info("data directory selected", "path", dataDir)
@@ -131,24 +139,38 @@ func main() {
 		logging.Error("edition runtime preparation failed", "error", err)
 		os.Exit(1)
 	}
+	rootContext, cancelBackground := context.WithCancel(context.Background())
+	api.SetResourceReadContext(rootContext)
+	settingsRunner := background.New(rootContext)
+	api.SetSettingsBackgroundRunner(settingsRunner)
+	api.SetTaskBackgroundRunner(settingsRunner)
+	scheduler.SetBackgroundRunner(settingsRunner)
+	if _, err := database.RecoverOrdinaryTasks(rootContext); err != nil {
+		logging.Error("ordinary task recovery failed", "error", err)
+		os.Exit(1)
+	}
 	api.StartImageUpdateScheduler()
 
 	// Both edition callback sets must be registered before scheduler.Start.
 	api.RegisterCommunitySchedulerCallbacks()
 	registerEditionSchedulerCallbacks()
-	scheduler.Start()
 
 	// 启动后立即异步准备 CloudflareSpeedTest 二进制。
 	// 未配置 CDN 时不会测速；后续保存 CDN 配置会自动触发后台测速。
 	cloudflare.StartBackgroundSpeedTest()
 
-	rootContext, cancelBackground := context.WithCancel(context.Background())
-	settingsRunner := background.New(rootContext)
-	api.SetSettingsBackgroundRunner(settingsRunner)
+	if !settingsRunner.Submit("storage.discovery", api.RunStorageDiscovery) {
+		logging.Error("storage discovery lifecycle registration failed")
+		os.Exit(1)
+	}
 	cpuSampler := system.NewCPUSampler(nil, time.Second, 5*time.Second)
 	api.SetHostCPUSnapshotProvider(cpuSampler.Current)
 	if !settingsRunner.Submit("system.cpu-sampler", cpuSampler.Run) {
 		logging.Error("host CPU sampler lifecycle registration failed")
+		os.Exit(1)
+	}
+	if !settingsRunner.Submit("system.stats-sampler", api.RunSystemStatsSampler) {
+		logging.Error("container statistics sampler registration failed")
 		os.Exit(1)
 	}
 	if err := startEditionBackground(rootContext, settingsRunner); err != nil {
@@ -201,14 +223,16 @@ func main() {
 		"Origin", "Content-Type", "Accept", "Authorization",
 		"X-Requested-With", "X-CSRF-Token",
 	}, editionCORSAllowedHeaders()...)
-	corsConfig.ExposeHeaders = editionCORSExposedHeaders()
+	corsConfig.ExposeHeaders = append(editionCORSExposedHeaders(), "X-Tradis-Read-Cache", "X-Tradis-Cache-Age-Ms", "X-Tradis-Read-Captured-At", "X-Tradis-Read-Partial", "Server-Timing")
 
 	r.Use(cors.New(corsConfig))
 
 	registerClientAPIRoutes(r)
 
-	recoverEditionState(rootContext)
 	api.RecoverCleanupTasks()
+	api.RecoverComposeMigrations(rootContext)
+	recoverEditionState(rootContext)
+	scheduler.Start()
 
 	// 启动发现与设置变更共用同一生命周期管理器。
 	if !settingsRunner.Submit("settings.container-discovery", func(ctx context.Context) error {
@@ -222,6 +246,12 @@ func main() {
 	go system.WatchContainerEvents()
 
 	// 静态文件服务
+	// Uploaded assets are untrusted documents even when their extension is SVG.
+	// Apply containment before static registration, without sandboxing the SPA.
+	r.Use(func(c *gin.Context) {
+		config.ProtectUserAssetResponse(c.Writer.Header(), c.Request.URL.Path)
+		c.Next()
+	})
 	// 1. 静态资源 (assets) - 对应 dist/assets 目录
 	r.Static("/assets", "./dist/assets")
 	// 1.1 兼容旧路径：上传的导航图标
@@ -268,7 +298,7 @@ func main() {
 		bind = fmt.Sprintf(":%s", port)
 	}
 
-	server := &http.Server{Addr: bind, Handler: r, BaseContext: func(net.Listener) context.Context { return rootContext }}
+	server := &http.Server{Addr: bind, Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, BaseContext: func(net.Listener) context.Context { return rootContext }}
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	serverErrors := make(chan error, 1)
@@ -284,6 +314,7 @@ func main() {
 			logging.Error("HTTP server stopped unexpectedly", "error", serveErr)
 		}
 	}
+	scheduler.Stop()
 	shutdownClient(server, cancelBackground, settingsRunner, backgroundShutdownTimeout, database.Close)
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		os.Exit(1)

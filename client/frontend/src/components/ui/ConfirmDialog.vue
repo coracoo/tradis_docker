@@ -16,12 +16,12 @@
     </div>
     <template #footer>
       <div class="confirm-footer">
-        <button class="btn btn-cancel" @click="handleCancel">
+        <ActionButton @click="handleCancel">
           {{ cancelText }}
-        </button>
-        <button class="btn" :class="`btn-${type}`" @click="handleConfirm">
+        </ActionButton>
+        <ActionButton :type="type === 'danger' ? 'danger' : 'primary'" :variant="type === 'danger' ? 'solid' : 'soft'" @click="handleConfirm">
           {{ confirmText }}
-        </button>
+        </ActionButton>
       </div>
     </template>
   </Modal>
@@ -31,6 +31,7 @@
 import { computed } from 'vue'
 import DynamicIcon from './DynamicIcon.vue'
 import Modal from '../feedback/Modal.vue'
+import ActionButton from './ActionButton.vue'
 
 const props = defineProps({
   visible: {
@@ -98,33 +99,33 @@ function handleCancel() {
 
 .icon-info {
   background: var(--color-info-100);
-  color: var(--color-info-600);
+  color: var(--status-info-fg);
 }
 
 .icon-success {
   background: var(--color-success-100);
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
 }
 
 .icon-warning {
   background: var(--color-warning-100);
-  color: var(--color-warning-600);
+  color: var(--status-warning-fg);
 }
 
 .icon-danger {
   background: var(--color-danger-100);
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .confirm-title {
-  font-size: 1.125rem;
+  font-size: var(--text-dialog-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0 0 8px;
 }
 
 .confirm-message {
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   margin: 0;
   line-height: 1.5;
@@ -132,65 +133,10 @@ function handleCancel() {
 
 .confirm-footer {
   display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
   width: 100%;
-}
-
-.btn {
-  flex: 1;
-  height: 44px;
-  border: none;
-  border-radius: 10px;
-  font-size: 0.9375rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-.btn-cancel {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
-.btn-cancel:hover {
-  background: var(--border-default);
-  color: var(--text-primary);
-}
-
-.btn-info {
-  background: var(--color-info-500);
-  color: var(--text-inverse);
-}
-
-.btn-info:hover {
-  background: var(--color-info-600);
-}
-
-.btn-success {
-  background: var(--color-success-500);
-  color: var(--text-inverse);
-}
-
-.btn-success:hover {
-  background: var(--color-success-600);
-}
-
-.btn-warning {
-  background: var(--color-warning-500);
-  color: var(--text-inverse);
-}
-
-.btn-warning:hover {
-  background: var(--color-warning-600);
-}
-
-.btn-danger {
-  background: var(--color-danger-500);
-  color: var(--text-inverse);
-}
-
-.btn-danger:hover {
-  background: var(--color-danger-600);
 }
 
 </style>

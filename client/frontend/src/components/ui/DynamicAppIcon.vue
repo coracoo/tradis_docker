@@ -7,7 +7,9 @@
     <!-- 外部图标 - 尝试加载，优先使用缓存 -->
     <img
       v-if="showImage"
-      :src="src"
+      ref="imageElement"
+      :key="imageSrc"
+      :src="imageSrc"
       :alt="name"
       class="app-image"
       loading="lazy"
@@ -30,6 +32,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import DynamicIcon from './DynamicIcon.vue'
+import { resolveAppIcon } from '@/utils/appIcons.js'
 
 const props = defineProps({
   // 应用名称
@@ -42,6 +45,13 @@ const props = defineProps({
     type: String,
     default: ''
   },
+  // Internal Compose identity hint; never rendered as user-visible text.
+  identity: { type: String, default: '' },
+  fallbackImage: { type: String, default: '' },
+  // Catalog pages prefer bundled artwork without requesting remote candidates.
+  preferBundled: { type: Boolean, default: false },
+  // Explicit semantic choice. Generic choices still allow a bundled project icon.
+  fallbackIcon: { type: String, default: '' },
   // 尺寸: sm(24px), md(32px), lg(48px), xl(56px), 2xl(80px)
   size: {
     type: String,
@@ -62,30 +72,60 @@ const props = defineProps({
 
 // 图片加载状态
 const imageLoaded = ref(false)
-const imageError = ref(false)
+const imageElement = ref(null)
+const failedImages = ref(new Set())
+const genericIcons = new Set(['', 'box', 'container', 'docker', 'mdi-docker', 'mdi:docker'])
+const explicitSemantic = computed(() => !genericIcons.has(props.fallbackIcon))
+const imageSrc = computed(() => {
+  if (props.forceGenerated) return ''
+  const bundled = explicitSemantic.value ? '' : resolveAppIcon(props.name, props.identity)
+  if (props.preferBundled && bundled && !failedImages.value.has(bundled)) return bundled
+  if (props.src && !failedImages.value.has(props.src)) return props.src
+  if (explicitSemantic.value) return ''
+  if (bundled && !failedImages.value.has(bundled)) return bundled
+  return props.fallbackImage && !failedImages.value.has(props.fallbackImage) ? props.fallbackImage : ''
+})
 
 // 是否显示外部图片
 const showImage = computed(() => {
-  if (props.forceGenerated) return false
-  if (!props.src) return false
-  if (imageError.value) return false
-  return true
+  return Boolean(imageSrc.value)
 })
 
 // 监听 src 变化，重置状态
-watch(() => props.src, () => {
-  imageLoaded.value = false
-  imageError.value = false
+watch(() => [props.src, props.name, props.identity, props.fallbackIcon, props.fallbackImage, props.forceGenerated, props.preferBundled], () => {
+  failedImages.value = new Set()
 })
+watch(imageSrc, () => { imageLoaded.value = false })
+// A browser-cached image can finish before Vue attaches its load listener.
+// Inspect the current keyed element after patching without trusting stale URLs.
+watch([imageSrc, imageElement], () => {
+  const element = imageElement.value
+  const source = imageSrc.value
+  const complete = Boolean(element && element.getAttribute('src') === source && element.complete)
+  imageLoaded.value = complete && element.naturalWidth > 0
+  // Cached empty/error responses can also finish before listeners attach.
+  // Advance the same per-instance fallback chain without remembering a bad
+  // URL across visits, so a server cooldown can expire and recover normally.
+  if (complete && !imageLoaded.value) failedImages.value = new Set([...failedImages.value, source])
+}, { flush: 'post' })
+
+// A detached keyed image can still emit events. Match both the active element
+// and candidate URL, including the interval before a prop update patches DOM.
+function currentImageSource(event) {
+  const element = event.currentTarget
+  const source = element?.getAttribute('src') || ''
+  return element === imageElement.value && source === imageSrc.value ? source : ''
+}
 
 // 处理图片加载成功
-function onImageLoad() {
-  imageLoaded.value = true
+function onImageLoad(event) {
+  if (currentImageSource(event)) imageLoaded.value = true
 }
 
 // 处理图片加载失败
-function onImageError() {
-  imageError.value = true
+function onImageError(event) {
+  const source = currentImageSource(event)
+  if (source) failedImages.value = new Set([...failedImages.value, source])
 }
 
 // 基于名称生成哈希值
@@ -120,6 +160,7 @@ const colors = [
 
 // 根据名称选择图标
 const iconName = computed(() => {
+  if (props.fallbackIcon) return props.fallbackIcon
   const name = props.name.toLowerCase()
   const icons = [
     // Docker相关
@@ -301,12 +342,4 @@ const generatedStyle = computed(() => ({
   opacity: 0.95;
 }
 
-/* 悬停效果 */
-.dynamic-app-icon:hover {
-  transform: scale(1.05);
-}
-
-.dynamic-app-icon:hover .generated-icon {
-  filter: brightness(1.1);
-}
 </style>

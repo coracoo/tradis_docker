@@ -21,18 +21,21 @@
           :title="getContainerName(container)"
           @click="handleSelect(container)"
         >
-          <span class="chip-signal"></span>
-          <span class="chip-name">{{ getContainerName(container) }}</span>
-          <span class="chip-meta">{{ getPortCount(container.Ports) }}</span>
-          <span class="chip-update-statuses">
-            <span class="chip-update-status update-status" :class="`is-${updateState(container).tone}`">
+          <StatusIndicator :status="container.State" />
+          <span class="chip-title-copy">
+            <span class="chip-name">{{ getContainerName(container) }}</span>
+            <span v-if="container.remark" class="chip-remark" :title="container.remark">{{ container.remark }}</span>
+          </span>
+          <span v-if="hasUpdate(container) || serviceUpdateForContainer(container)" class="chip-update-statuses">
+            <span class="chip-update-status update-status" :class="`is-${updateState(container).tone}`" :data-resource-badge="hasUpdate(container) && !serviceUpdateForContainer(container) ? 'update' : 'store-status'" :data-status="updateState(container).tone">
+              <DynamicIcon v-if="hasUpdate(container) && !serviceUpdateForContainer(container)" name="cloud-download" :size="14" />
               {{ updateState(container).label }}
             </span>
-            <span v-if="hasUpdate(container) && serviceUpdateForContainer(container)" class="chip-update-available update-status is-warning">
-              镜像可更新
+            <span v-if="hasUpdate(container) && serviceUpdateForContainer(container)" class="chip-update-available update-status is-info" data-resource-badge="update">
+              <DynamicIcon name="cloud-download" :size="14" />
+              更新
             </span>
           </span>
-          <span v-if="hasUpdate(container)" class="chip-update-dot" title="镜像可更新" aria-label="镜像可更新"></span>
         </button>
       </div>
 
@@ -43,7 +46,7 @@
         <span class="missing-service-heading">无当前容器的服务</span>
         <div v-for="service in missingServiceUpdates" :key="service.service" class="missing-service-row">
           <strong>{{ service.service }}</strong>
-          <span class="update-status" :class="`is-${serviceUpdateState(service).tone}`">{{ serviceUpdateState(service).label }}</span>
+          <span class="update-status" :class="`is-${serviceUpdateState(service).tone}`" data-resource-badge="store-status" :data-status="serviceUpdateState(service).tone">{{ serviceUpdateState(service).label }}</span>
           <span class="missing-service-reason">{{ service.message || '当前没有该服务的容器，请检查项目配置和更新日志' }}</span>
         </div>
       </div>
@@ -61,62 +64,66 @@
           </span>
           <div class="identity-copy">
             <h4 class="detail-container-name">{{ getContainerName(selectedContainer) }}</h4>
-            <div class="identity-meta">
-              <span class="detail-state-text" :class="{ running: isRunning(selectedContainer.State) }">
-                <span class="state-dot"></span>
-                {{ toCnState(selectedContainer.State) || '-' }}
-              </span>
-              <span class="meta-divider"></span>
-              <span>{{ getPortCount(selectedContainer.Ports) }}</span>
-            </div>
+            <InlineRemarkInput v-if="canEditRemark" class="detail-remark-input" :key="selectedContainer.Id" :value="selectedContainer.remark || ''" label="容器备注" data-testid="container-remark-edit" :save="value => saveRemark(selectedContainer, value)" />
+            <span v-else-if="selectedContainer.remark" class="detail-container-remark" :title="selectedContainer.remark">{{ selectedContainer.remark }}</span>
           </div>
         </div>
 
-        <div class="detail-update-badges">
-          <span v-if="hasUpdate(selectedContainer)" class="detail-update-badge detail-update-available update-status is-warning">
-            <DynamicIcon name="cloud-download" :size="13" />
-            镜像可更新
+        <div class="identity-meta">
+          <span class="detail-state-text" :class="{ running: isRunning(selectedContainer.State) }">
+            <StatusIndicator :status="selectedContainer.State" />
+            {{ toCnState(selectedContainer.State) || '-' }}
           </span>
-          <span v-if="selectedServiceUpdate" class="detail-service-update-badge update-status" :class="`is-${serviceUpdateState(selectedServiceUpdate).tone}`">
+          <span>{{ getPortCount(selectedContainer.Ports) }}</span>
+        </div>
+
+        <div class="detail-update-badges">
+          <span v-if="hasUpdate(selectedContainer)" class="detail-update-badge detail-update-available update-status is-info" data-resource-badge="update">
+            <DynamicIcon name="cloud-download" :size="13" />
+            更新
+          </span>
+          <span v-if="selectedServiceUpdate" class="detail-service-update-badge update-status" :class="`is-${serviceUpdateState(selectedServiceUpdate).tone}`" data-resource-badge="store-status" :data-status="serviceUpdateState(selectedServiceUpdate).tone">
             {{ serviceUpdateState(selectedServiceUpdate).label }}
           </span>
         </div>
       </header>
 
-      <div v-if="selectedServiceUpdate" class="detail-update-result" role="status">
-        <span class="update-result-heading">最近更新 · {{ formatDateTime(updateSummary.finishedAt) }}</span>
+      <details v-if="selectedServiceUpdate" class="detail-update-result" :open="['pull_failed', 'blocked', 'apply_failed'].includes(selectedServiceUpdate.status)">
+        <summary class="update-result-heading">最近更新 · {{ formatDateTime(updateSummary.finishedAt) }} · {{ serviceUpdateState(selectedServiceUpdate).label }}</summary>
         <span>服务 {{ selectedServiceUpdate.service }}：{{ serviceUpdateState(selectedServiceUpdate).label }}</span>
         <span v-if="selectedServiceUpdate.message">{{ selectedServiceUpdate.message }}</span>
         <span v-if="selectedServiceUpdate.status === 'applied'">版本变化未确认</span>
-      </div>
+      </details>
 
       <div class="detail-actions-compact" data-remote-write>
         <button
           v-if="hasUpdate(selectedContainer)"
           v-ripple
           class="action-item update"
-          :disabled="isProcessing(selectedContainer?.Id)"
+          data-resource-action="update"
+          :disabled="protectedContainer || isProcessing(selectedContainer?.Id)"
           @click="handleAction('update')"
         >
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
           <DynamicIcon v-else name="cloud-download" :size="14" />
           <span>更新</span>
         </button>
-        <button v-ripple class="action-item terminal" :disabled="isProcessing(selectedContainer?.Id)" @click="handleAction('terminal')">
+        <button v-ripple class="action-item terminal" data-resource-action="terminal" :disabled="protectedContainer || isProcessing(selectedContainer?.Id)" @click="handleAction('terminal')">
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
           <DynamicIcon v-else name="terminal" :size="14" />
           <span>终端</span>
         </button>
-        <button v-ripple class="action-item info" :disabled="isProcessing(selectedContainer?.Id)" @click="handleAction('logs')">
+        <button v-ripple class="action-item info" data-resource-action="logs" :disabled="isProcessing(selectedContainer?.Id)" @click="handleAction('logs')">
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
-          <DynamicIcon v-else name="file-text" :size="14" />
+          <DynamicIcon v-else name="logs" :size="14" />
           <span>日志</span>
         </button>
         <button
           v-if="isRunning(selectedContainer.State)"
           v-ripple
           class="action-item stop"
-          :disabled="isProcessing(selectedContainer?.Id)"
+          data-resource-action="stop"
+          :disabled="protectedContainer || isProcessing(selectedContainer?.Id)"
           @click="handleAction('stop')"
         >
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
@@ -127,19 +134,20 @@
           v-else
           v-ripple
           class="action-item start"
-          :disabled="isProcessing(selectedContainer?.Id)"
+          data-resource-action="start"
+          :disabled="protectedContainer || isProcessing(selectedContainer?.Id)"
           @click="handleAction('start')"
         >
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
           <DynamicIcon v-else name="play" :size="14" />
           <span>启动</span>
         </button>
-        <button v-ripple class="action-item restart" :disabled="isProcessing(selectedContainer?.Id)" @click="handleAction('restart')">
+        <button v-ripple class="action-item restart" data-resource-action="restart" :disabled="protectedContainer || isProcessing(selectedContainer?.Id)" @click="handleAction('restart')">
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
-          <DynamicIcon v-else name="refresh" :size="14" />
+          <DynamicIcon v-else name="restart" :size="14" />
           <span>重启</span>
         </button>
-        <button v-ripple class="action-item delete" :disabled="isProcessing(selectedContainer?.Id)" @click="handleAction('delete')">
+        <button v-ripple class="action-item delete" data-resource-action="remove" :disabled="protectedContainer || isProcessing(selectedContainer?.Id)" @click="handleAction('delete')">
           <span v-if="isProcessing(selectedContainer?.Id)" class="btn-spinner"></span>
           <DynamicIcon v-else name="delete" :size="14" />
           <span>删除</span>
@@ -149,7 +157,7 @@
       <div class="detail-body-grid">
         <div class="detail-info-card identity-card">
           <div class="section-heading">
-            <span>身份</span>
+            <span>基本信息</span>
             <span class="section-line"></span>
           </div>
 
@@ -242,24 +250,31 @@
 </template>
 
 <script setup>
+import InlineRemarkInput from '@/components/resource-workbench/InlineRemarkInput.vue'
 import { computed } from 'vue'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
-import { formatDateTime, formatDockerImageReference } from '@/utils/format.js'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
+import { formatDockerImageReference } from '@/utils/format.js'
+import { formatResourceTime as formatDateTime } from '@/components/resource-workbench/resourcePresentation.js'
 
 const props = defineProps({
+  protectedProject: { type: Boolean, default: false },
   containers: { type: Array, default: () => [] },
   selectedId: { type: String, default: '' },
   selectedContainer: { type: Object, default: null },
   updateSummary: { type: Object, default: null },
   detailLoading: { type: Boolean, default: false },
   detailError: { type: String, default: '' },
+  canEditRemark: { type: Boolean, default: true },
+  saveRemark: { type: Function, default: () => false },
   processingIds: {
     type: [Set, Object],
     default: () => new Set()
   }
 })
 
-const emit = defineEmits(['select', 'action', 'retry-detail'])
+const emit = defineEmits(['select', 'action', 'retry-detail', 'remark'])
+const protectedContainer = computed(() => props.protectedProject || props.selectedContainer?.isSelf)
 
 const serviceUpdates = computed(() => Array.isArray(props.updateSummary?.services) ? props.updateSummary.services : [])
 const selectedServiceUpdate = computed(() => serviceUpdateForContainer(props.selectedContainer))
@@ -284,7 +299,7 @@ function serviceUpdateState(result) {
   const states = {
     updated: { label: '已更新', tone: 'success' },
     unchanged: { label: '无需更新', tone: 'muted' },
-    pull_failed: { label: '拉取失败', tone: 'warning' },
+    pull_failed: { label: '拉取失败', tone: 'error' },
     blocked: { label: '更新受阻', tone: 'warning' },
     apply_failed: { label: '应用失败', tone: 'error' },
     applied: { label: '已应用', tone: 'info' }
@@ -296,7 +311,7 @@ function updateState(container) {
   const result = serviceUpdateForContainer(container)
   if (result) return serviceUpdateState(result)
   return hasUpdate(container)
-    ? { label: '镜像可更新', tone: 'warning' }
+    ? { label: '更新', tone: 'info' }
     : { label: '暂无已知更新', tone: 'muted' }
 }
 
@@ -406,11 +421,53 @@ function handleSelect(container) {
 }
 
 function handleAction(action) {
+  if (protectedContainer.value && action !== 'logs') return
   emit('action', action)
 }
 </script>
 
 <style scoped>
+.chip-title-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  text-align: left;
+}
+
+.chip-remark,
+.detail-container-remark {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.detail-container-remark {
+  display: block;
+  margin: 4px 0;
+}
+
+.container-remark-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  padding: 6px 9px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.container-remark-edit:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
 .container-mini-list {
   --ops-bg: var(--bg-secondary);
   --ops-surface: var(--bg-elevated);
@@ -420,11 +477,11 @@ function handleAction(action) {
   --ops-line: var(--border-subtle);
   --ops-strong-line: var(--border-default);
   --ops-green: var(--color-success-500);
-  --ops-green-strong: var(--color-success-700);
-  --ops-cyan: var(--color-info-600);
-  --ops-blue: var(--color-primary-600);
-  --ops-amber: var(--color-warning-600);
-  --ops-red: var(--color-danger-600);
+  --ops-green-strong: var(--status-success-fg);
+  --ops-cyan: var(--status-info-fg);
+  --ops-blue: var(--status-primary-fg);
+  --ops-amber: var(--status-warning-fg);
+  --ops-red: var(--status-danger-fg);
   --ops-green-soft: var(--color-success-100);
   --ops-blue-soft: var(--color-primary-100);
   --ops-cyan-soft: var(--color-info-100);
@@ -441,17 +498,12 @@ function handleAction(action) {
 
 .container-switch-rail {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: 1fr;
   align-items: center;
   gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--ops-line);
-  border-radius: 10px;
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ops-ink) 4%, transparent) 1px, transparent 1px),
-    linear-gradient(180deg, color-mix(in srgb, var(--ops-ink) 4%, transparent) 1px, transparent 1px),
-    color-mix(in srgb, var(--ops-surface) 92%, transparent);
-  background-size: 18px 18px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--ops-line);
+  background: transparent;
   flex-shrink: 0;
 }
 
@@ -464,21 +516,21 @@ function handleAction(action) {
 
 .rail-label {
   color: var(--ops-muted);
-  font-size: 0.72rem;
-  font-weight: 800;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
   letter-spacing: 0.08em;
 }
 
 .rail-count {
   color: var(--ops-green-strong);
   font-size: 0.88rem;
-  font-weight: 800;
+  font-weight: 600;
   font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
 }
 
 .containers-chips {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(180px, calc((100% - 16px) / 3))), 1fr));
   gap: 8px;
   min-width: 0;
 }
@@ -486,12 +538,12 @@ function handleAction(action) {
 .container-chip {
   position: relative;
   display: inline-grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 7px;
-  max-width: 230px;
-  min-height: 32px;
-  padding: 6px 10px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
   border: 1px solid var(--ops-line);
   border-radius: 8px;
   background: color-mix(in srgb, var(--ops-panel) 84%, transparent);
@@ -503,18 +555,16 @@ function handleAction(action) {
 .container-chip:hover,
 .container-chip:focus-visible {
   border-color: var(--ops-strong-line);
-  background: color-mix(in srgb, var(--ops-panel) 72%, var(--ops-green) 8%);
+  background: var(--bg-hover);
   outline: none;
 }
 
 .container-chip.is-selected {
-  border-color: var(--ops-green-strong);
-  background: color-mix(in srgb, var(--ops-green) 14%, var(--ops-panel));
-  box-shadow: inset 3px 0 0 var(--ops-green), 0 10px 24px color-mix(in srgb, var(--ops-green) 12%, transparent);
+  border-color: var(--border-default);
+  background: var(--sidebar-selected);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
-.chip-signal,
-.state-dot,
 .wire-node {
   width: 8px;
   height: 8px;
@@ -523,35 +573,13 @@ function handleAction(action) {
   flex-shrink: 0;
 }
 
-.container-chip.is-running .chip-signal,
-.detail-state-text.running .state-dot {
-  background: var(--ops-green);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ops-green) 16%, transparent);
-}
-
 .chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
-  font-size: 0.76rem;
-  font-weight: 700;
-}
-
-.chip-meta {
-  color: var(--ops-muted);
-  font-size: 0.68rem;
-  font-weight: 800;
-}
-
-.chip-update-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ops-red);
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  font-weight: 600;
 }
 
 .chip-update-statuses {
@@ -570,33 +598,33 @@ function handleAction(action) {
   border-radius: 999px;
   color: var(--ops-muted);
   background: var(--ops-muted-soft);
-  font-size: 0.7rem;
-  font-weight: 700;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
   white-space: nowrap;
 }
 
 .update-status.is-success {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
-  border-color: color-mix(in srgb, var(--ops-green) 40%, var(--ops-line));
+  color: var(--status-success-fg);
+  background: var(--status-success-bg);
+  border-color: color-mix(in srgb, var(--status-success-fg) 40%, var(--ops-line));
 }
 
 .update-status.is-warning {
-  color: var(--ops-amber);
-  background: var(--ops-amber-soft);
-  border-color: color-mix(in srgb, var(--ops-amber) 40%, var(--ops-line));
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
+  border-color: color-mix(in srgb, var(--status-warning-fg) 40%, var(--ops-line));
 }
 
 .update-status.is-error {
-  color: var(--ops-red);
-  background: color-mix(in srgb, var(--ops-red) 8%, var(--ops-panel));
-  border-color: color-mix(in srgb, var(--ops-red) 35%, var(--ops-line));
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
+  border-color: color-mix(in srgb, var(--status-danger-fg) 35%, var(--ops-line));
 }
 
 .update-status.is-info {
-  color: var(--ops-blue);
-  background: var(--ops-blue-soft);
-  border-color: color-mix(in srgb, var(--ops-blue) 35%, var(--ops-line));
+  color: var(--status-info-fg);
+  background: var(--status-info-bg);
+  border-color: color-mix(in srgb, var(--status-info-fg) 35%, var(--ops-line));
 }
 
 .rail-update-time,
@@ -616,7 +644,7 @@ function handleAction(action) {
 }
 
 .missing-service-heading {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .missing-service-row {
@@ -638,7 +666,7 @@ function handleAction(action) {
   padding: 10px 12px;
   border: 1px solid var(--ops-line);
   border-radius: 8px;
-  background: var(--ops-panel);
+  background: var(--bg-secondary);
   color: var(--ops-ink);
   font-size: 0.78rem;
   overflow-wrap: anywhere;
@@ -646,8 +674,11 @@ function handleAction(action) {
 
 .update-result-heading {
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
+  cursor: pointer;
 }
+
+.detail-update-result > span { display: block; margin-top: 6px; }
 
 .empty-containers {
   color: var(--ops-muted);
@@ -658,10 +689,8 @@ function handleAction(action) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
-  border: 1px solid var(--ops-line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ops-surface) 92%, transparent);
+  padding: 0;
+  background: transparent;
 }
 
 .container-detail::-webkit-scrollbar {
@@ -696,7 +725,7 @@ function handleAction(action) {
   background: transparent;
   color: inherit;
   font: inherit;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -705,14 +734,13 @@ function handleAction(action) {
   justify-content: space-between;
   gap: 12px;
   align-items: flex-start;
-  padding: 14px;
-  border: 1px solid var(--ops-line);
-  border-radius: 10px;
-  background: var(--ops-panel);
-  box-shadow: 0 14px 32px color-mix(in srgb, var(--ops-ink) 7%, transparent);
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--ops-line);
+  background: transparent;
 }
 
 .container-identity {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -725,52 +753,50 @@ function handleAction(action) {
   justify-content: center;
   width: 38px;
   height: 38px;
-  border: 1px solid color-mix(in srgb, var(--ops-green) 50%, var(--ops-line));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ops-green) 14%, var(--ops-panel));
-  color: var(--ops-green-strong);
+  border: 1px solid var(--action-soft-border);
+  border-radius: var(--control-radius);
+  background: var(--action-soft-bg);
+  color: var(--action-soft-fg);
   flex-shrink: 0;
 }
 
 .identity-copy {
   min-width: 0;
+  flex: 1;
 }
+
+.detail-remark-input { margin-top: 4px; width: 100%; }
 
 .detail-container-name {
   margin: 0;
   color: var(--ops-ink);
-  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--font-sans);
   font-size: 1rem;
-  font-weight: 800;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .identity-meta {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 5px;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  margin-inline-start: auto;
   color: var(--ops-muted);
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .detail-state-text {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
 }
 
 .detail-state-text.running {
   color: var(--ops-green-strong);
-}
-
-.meta-divider {
-  width: 1px;
-  height: 12px;
-  background: var(--ops-line);
 }
 
 .detail-update-badge,
@@ -780,8 +806,8 @@ function handleAction(action) {
   align-items: center;
   gap: 5px;
   border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 800;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -818,18 +844,18 @@ function handleAction(action) {
   background: var(--ops-panel);
   color: var(--ops-ink);
   font-size: 0.75rem;
-  font-weight: 800;
+  font-weight: 600;
   cursor: pointer;
   transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background var(--motion-duration-quick) var(--motion-ease-out), transform var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .action-item:hover {
   border-color: var(--ops-strong-line);
-  background: color-mix(in srgb, var(--ops-panel) 74%, var(--ops-green) 9%);
+  background: var(--bg-hover);
 }
 
 .action-item:active {
-  transform: translateY(1px);
+  background: var(--bg-tertiary);
 }
 
 .action-item.start {
@@ -838,18 +864,19 @@ function handleAction(action) {
   color: var(--ops-green-strong);
 }
 
-.action-item.stop,
 .action-item.delete {
-  border-color: color-mix(in srgb, var(--ops-red) 34%, var(--ops-line));
-  background: color-mix(in srgb, var(--ops-red) 9%, var(--ops-panel));
   color: var(--ops-red);
 }
 
+.action-item.delete:hover { background: var(--status-danger-bg); }
+
+.action-item.stop,
 .action-item.restart {
-  border-color: color-mix(in srgb, var(--ops-amber) 40%, var(--ops-line));
-  background: var(--ops-amber-soft);
   color: var(--ops-amber);
 }
+
+.action-item.stop:hover,
+.action-item.restart:hover { background: var(--status-warning-bg); }
 
 .action-item.update {
   border-color: color-mix(in srgb, var(--ops-amber) 40%, var(--ops-line));
@@ -895,7 +922,8 @@ function handleAction(action) {
   padding: 12px;
   border: 1px solid var(--ops-line);
   border-radius: 10px;
-  background: var(--ops-panel);
+  background: var(--bg-secondary);
+  border-color: var(--border-subtle);
 }
 
 .identity-card {
@@ -908,8 +936,8 @@ function handleAction(action) {
   gap: 10px;
   margin-bottom: 10px;
   color: var(--ops-muted);
-  font-size: 0.72rem;
-  font-weight: 900;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
   letter-spacing: 0.08em;
 }
 
@@ -940,8 +968,8 @@ function handleAction(action) {
 
 .detail-lines dt {
   color: var(--ops-muted);
-  font-size: 0.72rem;
-  font-weight: 800;
+  font-size: var(--text-meta-size);
+  font-weight: 600;
 }
 
 .detail-lines dd {
@@ -953,7 +981,7 @@ function handleAction(action) {
   margin: 0;
   color: var(--ops-ink);
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 400;
   overflow: hidden;
 }
 
@@ -1000,10 +1028,7 @@ function handleAction(action) {
   padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--ops-line) 84%, transparent);
   border-radius: 8px;
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ops-ink) 5%, transparent) 1px, transparent 1px),
-    color-mix(in srgb, var(--ops-surface) 70%, transparent);
-  background-size: 16px 16px;
+  background: var(--bg-elevated);
 }
 
 .wire-row.port {
@@ -1030,13 +1055,15 @@ function handleAction(action) {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ops-ink);
-  font-size: 0.74rem;
-  font-weight: 800;
+  font-size: var(--text-meta-size);
+  font-weight: 400;
 }
+
+.wire-path { white-space: normal; overflow-wrap: anywhere; }
 
 .wire-arrow {
   color: var(--ops-muted);
-  font-weight: 900;
+  font-weight: 600;
 }
 
 .wire-scope {
@@ -1054,7 +1081,7 @@ function handleAction(action) {
   border-radius: 8px;
   color: var(--ops-muted);
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .empty-detail {

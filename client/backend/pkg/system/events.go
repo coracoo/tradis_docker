@@ -1,8 +1,8 @@
 package system
 
 import (
-	"bufio"
 	"context"
+	"dockerpanel/backend/pkg/docker"
 	"dockerpanel/backend/pkg/logging"
 	"dockerpanel/backend/pkg/settings"
 	"encoding/json"
@@ -11,7 +11,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,16 +28,6 @@ var (
 
 func getLogFilePath() string {
 	return filepath.Join(settings.GetDataDir(), "docker.logs")
-}
-
-// LogEntry 定义日志条目结构
-type LogEntry struct {
-	ID        string `json:"id"`
-	Type      string `json:"type"`
-	TypeClass string `json:"typeClass"`
-	Time      string `json:"time"`
-	Message   string `json:"message"`
-	Timestamp int64  `json:"timestamp"`
 }
 
 // StartEventLogger 启动事件监听和日志记录
@@ -127,6 +116,7 @@ loop:
 }
 
 func watchEvents() {
+	docker.NotifyResourceEvent(events.Message{Type: "daemon", Action: "reconnect"})
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		log.Printf("[ERROR] Error creating docker client: %v\n", err)
@@ -141,9 +131,16 @@ func watchEvents() {
 
 	for {
 		select {
-		case event := <-msgs:
+		case event, ok := <-msgs:
+			if !ok {
+				return
+			}
+			docker.NotifyResourceEvent(event)
 			processEvent(event)
-		case err := <-errs:
+		case err, ok := <-errs:
+			if !ok {
+				return
+			}
 			if err != nil {
 				log.Printf("[ERROR] Error reading docker events: %v\n", err)
 				return
@@ -157,10 +154,12 @@ func processEvent(event events.Message) {
 	if event.Type != "container" {
 		return
 	}
+	if event.Actor.Attributes["tradis.managed"] == "true" && event.Actor.Attributes["tradis.role"] == "volume-browser" {
+		return
+	}
 
 	// 过滤逻辑
-	eventType := "info"
-	typeClass := "info"
+	var eventType, typeClass string
 
 	switch event.Action {
 	case "start", "create", "unpause":
@@ -250,53 +249,24 @@ func appendLog(entry LogEntry) {
 	_, _ = file.WriteString("\n")
 }
 
-// GetRecentLogs 从文件读取最近的日志
+// GetRecentLogs reads a bounded tail without blocking event writes while parsing.
 func GetRecentLogs(limit int) ([]LogEntry, error) {
+	if limit <= 0 {
+		return []LogEntry{}, nil
+	}
 	mutex.Lock()
-	defer mutex.Unlock()
-
-	var allLogs []LogEntry
-	path := getLogFilePath()
-
-	// 读取主日志文件
-	readLogsFromFile(path, &allLogs)
-
-	// 如果不够，且有备份文件，也读取备份文件
-	if len(allLogs) < limit {
-		readLogsFromFile(path+".1", &allLogs)
-	}
-
-	// 按时间戳排序（因为读取多个文件可能顺序不对，或者文件中可能有乱序）
-	sort.Slice(allLogs, func(i, j int) bool {
-		return allLogs[i].Timestamp > allLogs[j].Timestamp
-	})
-
-	if len(allLogs) > limit {
-		allLogs = allLogs[:limit]
-	}
-
-	return allLogs, nil
-}
-
-func readLogsFromFile(path string, logs *[]LogEntry) {
-	file, err := os.Open(path)
+	files, err := openEventLogSnapshots(getLogFilePath())
+	mutex.Unlock()
 	if err != nil {
-		return
+		return nil, err
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		var entry LogEntry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err == nil {
-			*logs = append(*logs, entry)
-		}
-	}
+	defer closeEventLogSnapshots(files)
+	return recentEventLogSnapshots(files, limit)
 }
 
 func LogSimpleEvent(eventType string, message string) {
 	t := strings.ToLower(eventType)
-	typeClass := "info"
+	var typeClass string
 	switch t {
 	case "success":
 		typeClass = "success"

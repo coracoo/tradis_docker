@@ -1,5 +1,5 @@
 <template>
-  <div class="resource-workbench" :data-remote-readonly="showRemoteContext ? 'true' : 'false'">
+  <div class="resource-workbench" :class="{ 'has-page-scroll': pageScroll }" :data-remote-readonly="showRemoteContext ? 'true' : 'false'">
     <section v-if="$slots.rail" class="resource-workbench__rail">
       <slot name="rail" />
     </section>
@@ -10,10 +10,11 @@
       v-if="showRemoteContext"
       class="resource-workbench__remote-context"
       :class="remoteContextClass"
+      :data-tone="remoteIndicatorTone"
       data-test="remote-context"
       role="status"
     >
-      <span class="remote-context-dot" aria-hidden="true"></span>
+      <StatusIndicator :tone="remoteIndicatorTone" />
       <strong>{{ environment.name }}</strong>
       <span>{{ remoteContextLabel }}</span>
     </div>
@@ -24,10 +25,15 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { useEditionResourceWorkbenchContext } from '@edition/resource-workbench-context'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
+import { statusTone } from '@/utils/statusTone.js'
 
 const props = defineProps({
-  remoteContext: { type: Boolean, default: false }
+  pageScroll: { type: Boolean, default: false },
+  remoteContext: { type: Boolean, default: false },
+  readState: { type: Object, default: null }
 })
 
 const {
@@ -37,6 +43,12 @@ const {
   remoteContextClass,
   remoteContextLabel
 } = useEditionResourceWorkbenchContext(() => props.remoteContext)
+
+const remoteIndicatorTone = computed(() => {
+  const tone = statusTone(environment.value?.status)
+  if (tone === 'danger') return tone
+  return remoteContextClass.value?.['is-stale'] ? 'warning' : tone
+})
 </script>
 
 <style scoped>
@@ -48,45 +60,50 @@ const {
   --ops-muted: var(--text-secondary);
   --ops-line: var(--border-subtle);
   --ops-strong-line: var(--border-default);
-  --ops-green: var(--color-success-500);
-  --ops-green-strong: var(--color-success-700);
-  --ops-cyan: var(--color-info-600);
-  --ops-blue: var(--color-primary-600);
-  --ops-amber: var(--color-warning-600);
-  --ops-red: var(--color-danger-600);
+  --ops-green: var(--status-success-indicator);
+  --ops-green-strong: var(--status-success-fg);
+  --ops-cyan: var(--status-info-fg);
+  --ops-blue: var(--status-primary-fg);
+  --ops-amber: var(--status-warning-fg);
+  --ops-red: var(--status-danger-fg);
   --ops-green-soft: var(--color-success-100);
   --ops-green-chip: var(--color-success-200);
   --ops-blue-soft: var(--color-primary-100);
   --ops-cyan-soft: var(--color-info-100);
   --ops-amber-soft: var(--color-warning-100);
   --ops-muted-soft: var(--bg-tertiary);
-  --ops-row-hover: color-mix(in srgb, var(--color-success-500) 5%, var(--bg-elevated));
-  --ops-row-active: var(--ops-row-hover);
+  --ops-row-hover: var(--bg-hover);
+  --ops-row-active: var(--bg-selected);
   --ops-row-focus: var(--ops-row-hover);
-  --resource-surface: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-  --resource-panel: color-mix(in srgb, var(--bg-primary) 92%, transparent);
+  --resource-surface: var(--bg-elevated);
+  --resource-panel: var(--bg-secondary);
   --resource-line: var(--border-subtle);
   --resource-line-strong: var(--border-default);
   --resource-ink: var(--text-primary);
   --resource-muted: var(--text-secondary);
-  --resource-accent: var(--color-success-500);
-  --resource-accent-strong: var(--color-success-700);
-  --resource-accent-soft: var(--color-success-100);
+  --resource-accent: var(--color-primary-500);
+  --resource-accent-strong: var(--status-primary-fg);
+  --resource-accent-soft: var(--color-primary-100);
   --resource-row-hover: var(--ops-row-hover);
   --resource-toolbar-search-width: 300px;
   --resource-toolbar-sort-width: 170px;
+  --resource-rail-height: 68px;
+  --resource-toolbar-height: 68px;
+  --resource-table-head-height: 60px;
+  --resource-table-row-height: 65px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   width: 100%;
   height: 100%;
   min-height: 0;
-  padding: 22px 24px 0;
+  padding: 24px 24px 0;
   overflow: hidden;
   color: var(--resource-ink);
   background: transparent;
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
+  font-size: var(--text-body-size);
 }
 
 .resource-workbench__rail,
@@ -109,34 +126,28 @@ const {
   border-radius: 8px;
   background: color-mix(in srgb, var(--ops-cyan-soft) 58%, var(--resource-surface));
   color: var(--resource-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 .resource-workbench__remote-context strong {
   color: var(--resource-ink);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
 }
 
-.remote-context-dot {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ops-green-strong);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ops-green) 14%, transparent);
-}
-
-.resource-workbench__remote-context.is-stale,
-.resource-workbench__remote-context.is-offline {
+.resource-workbench__remote-context[data-tone='warning'] {
   border-color: color-mix(in srgb, var(--ops-amber) 30%, var(--resource-line));
   background: color-mix(in srgb, var(--ops-amber-soft) 56%, var(--resource-surface));
 }
 
-.resource-workbench__remote-context.is-stale .remote-context-dot,
-.resource-workbench__remote-context.is-offline .remote-context-dot {
-  background: var(--ops-amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ops-amber) 14%, transparent);
+.resource-workbench__remote-context[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--status-danger-fg) 30%, var(--resource-line));
+  background: var(--status-danger-bg);
+}
+
+.resource-workbench__remote-context[data-tone='neutral'] {
+  border-color: var(--resource-line);
+  background: var(--bg-secondary);
 }
 
 .resource-workbench[data-remote-readonly='true'] :deep([data-remote-write]) {
@@ -159,6 +170,34 @@ const {
   scrollbar-gutter: stable;
 }
 
+/* Outer resource panes reserve their own edge track; text/card fades keep their
+   separate hidden-scrollbar behavior. */
+.resource-workbench__body,
+.resource-workbench :deep(:is(.resource-panel__body, .resource-table-frame, .resource-context-panel-shell)) {
+  scrollbar-gutter: stable;
+}
+
+.resource-workbench :deep(.resource-panel__body:has(.resource-table-frame)) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+/* Whole-page content uses the same scrollbar at the workspace edge. */
+.resource-workbench.has-page-scroll > .resource-workbench__body {
+  flex: 0 0 auto;
+  overflow: visible;
+  scrollbar-gutter: auto;
+}
+
+@media (min-width: 769px) {
+  .resource-workbench.has-page-scroll {
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+}
+
 .resource-workbench__rail :deep(.resource-rail),
 .resource-workbench__rail :deep(.compose-rail) {
   display: grid;
@@ -178,12 +217,13 @@ const {
     "icon note";
   align-items: center;
   gap: 2px 10px;
-  min-height: 64px;
+  height: var(--resource-rail-height);
+  min-height: var(--resource-rail-height);
   padding: 10px 12px;
   border: 1px solid var(--resource-line);
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   background: var(--resource-surface);
-  box-shadow: 0 12px 34px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   backdrop-filter: none;
 }
 
@@ -195,7 +235,7 @@ const {
   flex: 0 0 34px;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: var(--control-radius);
 }
 
 .resource-workbench__rail :deep(.rail-copy) {
@@ -209,16 +249,16 @@ const {
 
 .resource-workbench__rail :deep(.rail-copy strong) {
   flex: 0 0 auto;
-  font-size: 1.18rem;
+  font-size: var(--text-metric-size);
   line-height: 1;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .resource-workbench__rail :deep(.rail-copy span),
 .resource-workbench__rail :deep(.rail-card small) {
   overflow: hidden;
   color: var(--resource-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -234,14 +274,14 @@ const {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  min-height: 66px;
+  min-height: var(--resource-toolbar-height);
   max-width: none;
   margin: 0;
   padding: 12px;
   border: 1px solid var(--resource-line);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
   background: var(--resource-surface);
-  box-shadow: 0 12px 34px color-mix(in srgb, var(--text-primary) 5%, transparent);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   backdrop-filter: none;
 }
 
@@ -251,6 +291,23 @@ const {
   gap: 12px;
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Batch controls must not move the rows under an active marquee. Keep the
+   desktop toolbar on one line; narrow filter space remains horizontally usable. */
+@media (min-width: 1281px) {
+  .resource-workbench:has(.is-selection-enabled [data-selection-key].is-checked) .resource-workbench__toolbar :deep(.workbench-toolbar) {
+    flex-wrap: nowrap;
+  }
+  .resource-workbench:has(.is-selection-enabled [data-selection-key].is-checked) .resource-workbench__toolbar :deep(.workbench-toolbar-left) {
+    flex: 1 1 0%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .resource-workbench:has(.is-selection-enabled [data-selection-key].is-checked) .resource-workbench__toolbar :deep(.workbench-toolbar-left::-webkit-scrollbar) {
+    display: none;
+  }
 }
 
 .resource-workbench__toolbar :deep(.workbench-toolbar-left > .search-input-wrapper) {
@@ -270,7 +327,7 @@ const {
   width: var(--resource-toolbar-sort-width);
   min-width: var(--resource-toolbar-sort-width);
   max-width: var(--resource-toolbar-sort-width);
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 8px 0 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -287,7 +344,7 @@ const {
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   font-weight: 400;
   cursor: pointer;
 }
@@ -295,6 +352,11 @@ const {
 .resource-workbench__toolbar :deep(.workbench-toolbar-left > .sort-control select option) {
   background: var(--bg-elevated);
   color: var(--text-primary);
+}
+
+.resource-workbench__toolbar :deep(.sort-control:focus-within) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .resource-workbench__toolbar :deep(.workbench-toolbar-left > .sort-control .sort-direction-btn) {
@@ -313,8 +375,8 @@ const {
 }
 
 .resource-workbench__toolbar :deep(.workbench-toolbar-left > .sort-control .sort-direction-btn:hover:not(:disabled)) {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .resource-workbench__toolbar :deep(.toolbar-right) {
@@ -326,6 +388,14 @@ const {
   min-width: 0;
 }
 
+.resource-workbench :deep(.icon-btn:not(.danger):not(.warning):not(.success):not(.info):not(.primary)) {
+  background: var(--action-secondary-bg);
+}
+
+.resource-workbench :deep(.icon-btn:hover:not(:disabled):not(.danger):not(.warning):not(.success):not(.info):not(.primary)) {
+  background: var(--action-secondary-hover);
+}
+
 .resource-workbench__toolbar :deep(.secondary-btn) {
   box-sizing: border-box;
   display: inline-flex;
@@ -333,29 +403,29 @@ const {
   justify-content: center;
   gap: 7px;
   flex: 0 0 auto;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
-  border: 1px solid var(--border-default);
-  border-radius: 9px;
-  background: var(--bg-elevated);
+  border: 1px solid var(--action-secondary-border);
+  border-radius: var(--control-radius);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 500;
-  line-height: 1;
+  line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+  transition: background-color var(--motion-duration-quick) var(--motion-ease-out), border-color var(--motion-duration-quick) var(--motion-ease-out), color var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .resource-workbench__toolbar :deep(.secondary-btn:hover:not(:disabled)) {
-  border-color: var(--color-primary-300);
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  border-color: var(--border-default);
+  background: var(--action-secondary-hover);
+  color: var(--text-primary);
 }
 
 .resource-workbench__toolbar :deep(.secondary-btn:focus-visible) {
-  outline: 3px solid color-mix(in srgb, var(--color-primary-500) 24%, transparent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -371,33 +441,56 @@ const {
   justify-content: center;
   gap: 7px;
   flex: 0 0 auto;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 0 14px;
-  border: 1px solid var(--color-primary-700);
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--color-primary-500), var(--color-primary-600));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-inverse) 16%, transparent);
-  color: var(--text-inverse);
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  background: var(--action-primary-bg);
+  box-shadow: var(--button-shadow);
+  color: var(--action-primary-fg);
   font-family: var(--font-sans, Inter, ui-sans-serif, system-ui, sans-serif);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
-  line-height: 1;
+  line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color var(--motion-duration-quick) var(--motion-ease-out), background-color var(--motion-duration-quick) var(--motion-ease-out), box-shadow var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .resource-workbench__toolbar :deep(.primary-btn:hover:not(:disabled)) {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--color-primary-700) 82%, black);
-  background: linear-gradient(135deg, var(--color-primary-600), var(--color-primary-700));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--text-inverse) 20%, transparent),
-    0 5px 14px color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+  transform: none;
+  border-color: transparent;
+  background: var(--action-primary-hover);
+  box-shadow: var(--control-hover-shadow);
+}
+
+.resource-workbench__toolbar :deep(.primary-btn:active:not(:disabled)) {
+  background: var(--action-primary-active);
+  box-shadow: var(--control-pressed-shadow);
+}
+
+.resource-workbench__toolbar :deep(.secondary-btn.runtime-warning) {
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
+}
+
+.resource-workbench__toolbar :deep(.secondary-btn.runtime-warning:hover:not(:disabled)) {
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
+}
+
+.resource-workbench__toolbar :deep(.secondary-btn.batch-danger) {
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
+}
+
+.resource-workbench__toolbar :deep(.secondary-btn.batch-danger:hover:not(:disabled)) {
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
 }
 
 .resource-workbench__toolbar :deep(.primary-btn:focus-visible) {
-  outline: 3px solid color-mix(in srgb, var(--color-primary-500) 28%, transparent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 

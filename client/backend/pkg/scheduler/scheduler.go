@@ -12,11 +12,13 @@
 package scheduler
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
+	"dockerpanel/backend/pkg/background"
 	"dockerpanel/backend/pkg/database"
 	"github.com/robfig/cron/v3"
 )
@@ -28,12 +30,29 @@ type Scheduler struct {
 	mutationMu sync.Mutex
 	entryMap   map[int64]cron.EntryID // scheduled_jobs.id → cron entry id
 	running    map[int64]bool         // 防 per-job 重入
+	runner     *background.Runner
 }
 
 // Default 是包级单例，由 Start 初始化，供 api 包调用。
 var Default = &Scheduler{
 	entryMap: make(map[int64]cron.EntryID),
 	running:  make(map[int64]bool),
+	runner:   background.New(context.Background()),
+}
+
+func SetBackgroundRunner(runner *background.Runner) {
+	Default.mu.Lock()
+	defer Default.mu.Unlock()
+	Default.runner = runner
+}
+
+func Stop() {
+	Default.mu.Lock()
+	c := Default.cron
+	Default.mu.Unlock()
+	if c != nil {
+		c.Stop()
+	}
 }
 
 // Start 初始化 cron 实例，从 DB 加载所有 enabled job，并启动后台调度。
@@ -115,26 +134,35 @@ func (s *Scheduler) NextRun(id int64) *time.Time {
 
 // RunNow 手动立即触发一次 job（不经 cron 调度，不受 enabled 限制）。
 func (s *Scheduler) RunNow(job database.ScheduledJob) error {
-	go func() {
-		if err := executeJob(job, true); err != nil {
-			log.Printf("[scheduler] 手动触发任务 %d (%s) 失败: %v", job.ID, job.Name, err)
+	return s.submitJob(job, true)
+}
+
+func (s *Scheduler) submitJob(job database.ScheduledJob, manual bool) error {
+	s.mu.Lock()
+	runner := s.runner
+	s.mu.Unlock()
+	if runner == nil {
+		return fmt.Errorf("调度服务尚未启动")
+	}
+	if !runner.Submit(fmt.Sprintf("scheduled-job:%d", job.ID), func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-	}()
+		if !manual {
+			if err := database.GetScheduledJob(job.ID, &job); err != nil {
+				return err
+			}
+		}
+		return executeJobWithContext(ctx, job, manual)
+	}) {
+		return fmt.Errorf("任务正在执行或服务正在关闭")
+	}
 	return nil
 }
 
 func (s *Scheduler) addCronEntry(job database.ScheduledJob) error {
 	wrapped := func() {
-		// 每次 cron 触发都从 DB 重新读取最新定义，确保 target/payload/enabled 是最新值。
-		latest := job
-		if err := database.GetScheduledJob(job.ID, &latest); err != nil {
-			log.Printf("[scheduler] 读取任务 %d 失败: %v", job.ID, err)
-			return
-		}
-		if !latest.Enabled {
-			return
-		}
-		if err := executeJob(latest, false); err != nil {
+		if err := s.submitJob(job, false); err != nil {
 			log.Printf("[scheduler] 任务 %d (%s) 执行失败: %v", job.ID, job.Name, err)
 		}
 	}

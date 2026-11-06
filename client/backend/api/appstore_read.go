@@ -41,14 +41,6 @@ func getAppCacheDir() string {
 	return getAppCacheDirFunc()
 }
 
-func redactAppStoreURL(text string) string {
-	redacted := settings.RedactAppStoreURL(text)
-	if redacted == "" {
-		return redacted
-	}
-	return redactEditionAppStoreURL(redacted)
-}
-
 func appStoreSourceForURL(raw string) string {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -106,7 +98,7 @@ func resolveAppStoreAssets(app *App, base string) {
 	if app == nil {
 		return
 	}
-	app.Logo = resolveAppStoreAssetURL(app.Logo, base)
+	app.Logo = appStoreCachedIconURL(app, base)
 	for i, screenshot := range app.Screenshots {
 		app.Screenshots[i] = resolveAppStoreAssetURL(screenshot, base)
 	}
@@ -229,12 +221,10 @@ func loadAppListCacheFromDisk() {
 }
 
 type appDetailCacheEntry struct {
-	fetchedAt     time.Time
-	app           App
-	etag          string
-	lastModified  string
-	lastErrAt     time.Time
-	lastErrDigest string
+	fetchedAt    time.Time
+	app          App
+	etag         string
+	lastModified string
 }
 
 var appDetailCacheMu sync.Mutex
@@ -309,28 +299,30 @@ type appStoreDetailFallbackResult struct {
 }
 
 type appStoreVersionItem struct {
-	ID          uint   `json:"id"`
-	SortOrder   int    `json:"sort_order"`
-	Name        string `json:"name"`
-	Category    string `json:"category"`
-	Description string `json:"description"`
-	Version     string `json:"version"`
-	Logo        string `json:"logo"`
-	Website     string `json:"website"`
+	Architectures []string `json:"architectures,omitempty"`
+	ID            uint     `json:"id"`
+	SortOrder     int      `json:"sort_order"`
+	Name          string   `json:"name"`
+	Category      string   `json:"category"`
+	Description   string   `json:"description"`
+	Version       string   `json:"version"`
+	Logo          string   `json:"logo"`
+	Website       string   `json:"website"`
 }
 
 func buildAppListMeta(apps []App, source string, generatedAt time.Time) *appStoreListMeta {
 	items := make([]appStoreVersionItem, 0, len(apps))
 	for _, app := range apps {
 		items = append(items, appStoreVersionItem{
-			ID:          app.ID,
-			SortOrder:   app.SortOrder,
-			Name:        app.Name,
-			Category:    app.Category,
-			Description: app.Description,
-			Version:     app.Version,
-			Logo:        app.Logo,
-			Website:     app.Website,
+			Architectures: app.Architectures,
+			ID:            app.ID,
+			SortOrder:     app.SortOrder,
+			Name:          app.Name,
+			Category:      app.Category,
+			Description:   app.Description,
+			Version:       app.Version,
+			Logo:          app.Logo,
+			Website:       app.Website,
 		})
 	}
 	payload, err := json.Marshal(items)
@@ -361,6 +353,7 @@ func buildAppListMetaFromManifests(templates []cloudflare.TemplateManifest, sour
 			Version:         template.Version,
 			Logo:            template.Logo,
 			Website:         template.Website,
+			Architectures:   template.Architectures,
 			DeploymentCount: 0,
 		}
 	}
@@ -440,7 +433,7 @@ func fetchRemoteAppListMeta(forceRefresh bool) (*appStoreListMeta, error) {
 }
 
 func getAppStoreListMeta(c *gin.Context) {
-	meta, err := fetchRemoteAppListMeta(c.Query("refresh") == "1" || c.Query("force") == "1")
+	meta, err := fetchRemoteAppListMeta(requestAppStoreRefresh(c))
 	if err != nil {
 		respondError(c, http.StatusServiceUnavailable, "获取应用商店元数据失败", err)
 		return
@@ -491,7 +484,7 @@ func buildAppStoreMetaStatus(local, remote *appStoreListMeta) appStoreMetaStatus
 }
 
 func getAppStoreMetaStatus(c *gin.Context) {
-	forceRefresh := c.Query("refresh") == "1" || c.Query("force") == "1"
+	forceRefresh := requestAppStoreRefresh(c)
 	local := getCachedAppListMeta()
 	remote, _ := fetchRemoteAppListMeta(forceRefresh)
 	c.JSON(http.StatusOK, buildAppStoreMetaStatus(local, remote))
@@ -503,7 +496,7 @@ func getAppStoreStatus(c *gin.Context) {
 
 func listApps(c *gin.Context) {
 	const ttl = 60 * time.Second
-	forceRefresh := c.Query("refresh") == "1" || c.Query("force") == "1"
+	forceRefresh := requestAppStoreRefresh(c)
 
 	loadAppListCacheFromDisk()
 	if err := os.MkdirAll(getAppCacheDir(), 0755); err != nil {
@@ -586,6 +579,7 @@ func listApps(c *gin.Context) {
 					Version:         t.Version,
 					Logo:            t.Logo,
 					Website:         t.Website,
+					Architectures:   t.Architectures,
 					DeploymentCount: 0,
 					Source:          appStoreSourceForURL(getAppStoreCDNURL()),
 				}
@@ -711,6 +705,7 @@ func getAppFromCacheOrServer(idOrName string) (*App, error) {
 				Dotenv:             template.Dotenv,
 				Compose:            template.Compose,
 				Screenshots:        template.Screenshots,
+				Architectures:      template.Architectures,
 				Schema:             convertCloudflareVariables(template.Schema),
 				SourceFiles:        template.SourceFiles,
 				InputMetadata:      template.InputMetadata,

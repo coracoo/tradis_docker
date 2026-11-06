@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"database/sql"
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/logging"
@@ -22,7 +23,7 @@ var (
 
 var sensitiveSettingKeys = map[string]struct{}{
 	"volume_backup_env": {},
-	"ai_api_key":       {},
+	"ai_api_key":        {},
 }
 
 type ImageRemoteDigestBackoffPolicy struct {
@@ -92,6 +93,12 @@ func InitSettingsTable() error {
 	if err := insertDefault("image_update_interval_minutes", "120"); err != nil {
 		return err
 	}
+	if err := insertDefault("volume_browser_provider", "dufs"); err != nil {
+		return err
+	}
+	if err := insertDefault("navigation_hidden_retention_days", "7"); err != nil {
+		return err
+	}
 	if err := initEditionSettingsDefaults(insertDefault); err != nil {
 		return err
 	}
@@ -121,7 +128,29 @@ func InitSettingsTable() error {
 	} else if err := insertDefault("notification_enabled_categories", string(encoded)); err != nil {
 		return err
 	}
-	return nil
+	// Seed once from the old global filter, retaining intentional empty choices.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO global_settings (key, value)
+		SELECT 'notification_external_categories', value FROM global_settings WHERE key = 'notification_enabled_categories'`); err != nil {
+		return err
+	}
+	if err := MigrateLegacySavedAIConnection(context.Background()); err != nil {
+		return err
+	}
+	// Repair automatic localhost entries left by releases that only updated
+	// settings. This does not rediscover containers or replace manual entries.
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var lan, wan string
+	if err := tx.QueryRow(`SELECT (SELECT value FROM global_settings WHERE key='lan_url'),(SELECT value FROM global_settings WHERE key='wan_url')`).Scan(&lan, &wan); err != nil {
+		return err
+	}
+	if err := database.RefreshNavigationAddressesTx(context.Background(), tx, lan, wan); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func GetSettings() (Settings, error) {
@@ -178,6 +207,14 @@ func GetSettings() (Settings, error) {
 	s.AllocPortEnd = parseInt(getValue("alloc_port_end"), 56000)
 	s.AllowAutoAllocPort = parseBool(getValue("allow_auto_alloc_port"), false)
 	s.ImageUpdateIntervalMinutes = parseInt(getValue("image_update_interval_minutes"), 120)
+	s.VolumeBrowserProvider = getValue("volume_browser_provider")
+	s.NavigationHiddenRetentionDays = parseInt(getValue("navigation_hidden_retention_days"), 7)
+	if s.NavigationHiddenRetentionDays < 1 || s.NavigationHiddenRetentionDays > 365 {
+		s.NavigationHiddenRetentionDays = 7
+	}
+	if s.VolumeBrowserProvider != "filebrowser" {
+		s.VolumeBrowserProvider = "dufs"
+	}
 	loadEditionSettings(&s, getValue, parseInt, parseBool)
 	s.VolumeBackupEnabled = parseBool(getValue("volume_backup_enabled"), false)
 	s.VolumeBackupImage = strings.TrimSpace(getValue("volume_backup_image"))
@@ -201,6 +238,7 @@ func GetSettings() (Settings, error) {
 	} else {
 		s.NotificationEnabledCategories = parseStringSlice(notificationCategoriesRaw)
 	}
+	s.NotificationExternalCategories = database.NotificationExternalCategories()
 
 	return s, nil
 }
@@ -250,7 +288,51 @@ func GetWanUrl() string {
 }
 
 func UpdateSettings(s Settings) error {
-	db := database.GetDB()
+	return UpdateSettingsWithAIKey(s, nil)
+}
+
+// UpdateSettingsWithAIKey commits connection settings and an optional sealed
+// credential together. A nil key preserves the existing credential and binding.
+func UpdateSettingsWithAIKey(s Settings, key *string) error {
+	if s.NavigationHiddenRetentionDays == 0 {
+		s.NavigationHiddenRetentionDays = 7
+	}
+	if s.NavigationHiddenRetentionDays < 1 || s.NavigationHiddenRetentionDays > 365 {
+		return errors.New("隐藏自动导航的保留天数必须为 1 到 365 天")
+	}
+	if s.VolumeBrowserProvider == "" {
+		s.VolumeBrowserProvider = "dufs"
+	}
+	if s.VolumeBrowserProvider != "dufs" && s.VolumeBrowserProvider != "filebrowser" {
+		return errors.New("卷浏览器配置无效")
+	}
+	if err := ValidateAIProtocol(s.AiProtocol); err != nil {
+		return err
+	}
+	var sealed, scopeJSON string
+	if key != nil {
+		var err error
+		sealed, scopeJSON, err = prepareAIKey(*key, s.AiBaseUrl)
+		if err != nil {
+			return err
+		}
+	}
+	tx, err := beginAIKeySettingsUpdate(key == nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if key != nil {
+		if err := writeAIKeySetting(tx, "ai_api_key", sealed); err != nil {
+			return err
+		}
+		if err := writeAIKeySetting(tx, "ai_api_key_anonymous", "false"); err != nil {
+			return err
+		}
+		if err := writeAIKeySetting(tx, aiKeyScopeSetting, scopeJSON); err != nil {
+			return err
+		}
+	}
 
 	logging.Debug(
 		"settings update requested",
@@ -266,10 +348,13 @@ func UpdateSettings(s Settings) error {
 
 	// Helper to update
 	update := func(key, value string) error {
-		_, err := db.Exec("INSERT OR REPLACE INTO global_settings (key, value) VALUES (?, ?)", key, value)
+		_, err := tx.Exec("INSERT OR REPLACE INTO global_settings (key, value) VALUES (?, ?)", key, value)
 		return err
 	}
 
+	if err := database.RefreshNavigationAddressesTx(context.Background(), tx, s.LanUrl, s.WanUrl); err != nil {
+		return err
+	}
 	if err := update("lan_url", s.LanUrl); err != nil {
 		return err
 	}
@@ -292,6 +377,12 @@ func UpdateSettings(s Settings) error {
 		return err
 	}
 	if err := update("image_update_interval_minutes", strconv.Itoa(s.ImageUpdateIntervalMinutes)); err != nil {
+		return err
+	}
+	if err := update("volume_browser_provider", s.VolumeBrowserProvider); err != nil {
+		return err
+	}
+	if err := update("navigation_hidden_retention_days", strconv.Itoa(s.NavigationHiddenRetentionDays)); err != nil {
 		return err
 	}
 	if err := updateEditionSettings(&s, update); err != nil {
@@ -326,8 +417,19 @@ func UpdateSettings(s Settings) error {
 	if err := update("notification_enabled_categories", notificationCategoriesJSON); err != nil {
 		return err
 	}
+	externalCategories := s.NotificationExternalCategories
+	if externalCategories == nil {
+		externalCategories = s.NotificationEnabledCategories
+	}
+	encodedExternal, err := json.Marshal(normalizeStringSlice(externalCategories))
+	if err != nil {
+		return err
+	}
+	if err := update("notification_external_categories", string(encodedExternal)); err != nil {
+		return err
+	}
 
-	return nil
+	return tx.Commit()
 }
 
 func normalizeStringSlice(list []string) []string {

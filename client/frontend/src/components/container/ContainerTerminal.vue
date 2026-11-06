@@ -17,7 +17,7 @@
           :class="{ active: activeSessionId === session.id, connected: session.status === 'connected' }"
           @click="switchSession(session.id)"
         >
-          <span class="status-dot" :class="session.status" />
+          <StatusIndicator class="status-dot" :class="session.status" :status="session.status" :label="getConnectionText(session)" />
           <span class="session-summary">
             <span class="session-name">{{ session.cmd }}</span>
             <small>{{ getSessionUserLabel(session) }}</small>
@@ -41,7 +41,7 @@
     </div>
     
     <!-- 右侧终端区域 -->
-    <div class="terminal-panel">
+    <div ref="terminalPanel" class="terminal-panel">
       <!-- 每个会话有自己的终端容器 -->
       <div
         v-for="session in sessions"
@@ -116,14 +116,17 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { computed, ref, shallowReactive, getCurrentInstance, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { useUiStore } from '@/stores/ui.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
+import { useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import '@xterm/xterm/css/xterm.css'
 
 const uiStore = useUiStore()
+const { environmentId } = useEnvironmentContext()
 
 const props = defineProps({
   containerId: { type: String, required: true }
@@ -132,6 +135,11 @@ const props = defineProps({
 const sessions = ref([])
 const activeSessionId = ref('')
 let themeObserver = null
+let sizeObserver = null
+let disposed = false
+let sessionSequence = 0
+const instanceId = getCurrentInstance().uid
+const terminalPanel = ref(null)
 
 const activeSession = computed(() => sessions.value.find(session => session.id === activeSessionId.value))
 const terminalUserPattern = /^[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?$/
@@ -232,6 +240,7 @@ const getTerminalTheme = () => {
 
 // 为每个会话创建独立的终端
 const createTerminalForSession = (session) => {
+  if (disposed || session.disposed) return
   const container = document.getElementById('terminal-' + session.id)
   if (!container || session.terminal) return
 
@@ -257,8 +266,8 @@ const createTerminalForSession = (session) => {
   session.terminalHost = container
 
   // 输入转发
-  terminal.onData(data => {
-    if (session.socket?.readyState === WebSocket.OPEN) {
+  session.inputSubscription = terminal.onData(data => {
+    if (!session.disposed && session.status === 'connected' && session.socket?.readyState === WebSocket.OPEN) {
       session.socket.send(JSON.stringify({ type: 'input', data }))
     }
   })
@@ -267,7 +276,7 @@ const createTerminalForSession = (session) => {
 }
 
 const resizeSession = (session) => {
-  if (!session?.terminal || !session.fitAddon) return
+  if (disposed || session?.disposed || !session?.terminal || !session.fitAddon) return
 
   session.fitAddon.fit()
   session.terminal.refresh(0, Math.max(session.terminal.rows - 1, 0))
@@ -283,13 +292,22 @@ const resizeSession = (session) => {
   }
 }
 
+const scheduleSessionFrame = (session, callback) => {
+  const id = requestAnimationFrame(() => {
+    session.frames.delete(id)
+    if (!disposed && !session.disposed && activeSessionId.value === session.id) callback()
+  })
+  session.frames.add(id)
+}
+
 const activateSessionTerminal = async (session, focus = false) => {
-  if (!session || session.disposed) return
+  if (disposed || !session || session.disposed) return
 
   activeSessionId.value = session.id
   await nextTick()
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
+  if (disposed || session.disposed) return
+  scheduleSessionFrame(session, () => {
+    scheduleSessionFrame(session, () => {
       resizeSession(session)
       if (focus) {
         session.terminal?.focus()
@@ -300,7 +318,11 @@ const activateSessionTerminal = async (session, focus = false) => {
 
 // 连接 WebSocket
 const connectSession = (session) => {
-  if (!session || session.disposed || session.status === 'connecting' || session.socket?.readyState === WebSocket.OPEN) {
+  if (disposed || !session || session.disposed || session.status === 'connecting' || session.socket?.readyState === WebSocket.OPEN) {
+    return
+  }
+  if (environmentId.value !== 'local') {
+    session.errorMessage = '请切换到本机后打开容器终端'
     return
   }
 
@@ -320,14 +342,15 @@ const connectSession = (session) => {
     cmd: session.cmd
   })
   if (user) query.set('user', user)
-  const wsUrl = `${protocol}//${host}/api/containers/${props.containerId}/terminal?${query.toString()}`
+  const wsUrl = `${protocol}//${host}/api/containers/${encodeURIComponent(props.containerId)}/terminal?${query.toString()}`
 
   try {
-    session.socket?.close()
+    closeSessionSocket(session)
     session.status = 'connecting'
     session.errorMessage = ''
     session.requestedUser = user
     const socket = new WebSocket(wsUrl)
+    socket.binaryType = 'arraybuffer'
     session.socket = socket
 
     socket.onopen = () => {
@@ -337,6 +360,7 @@ const connectSession = (session) => {
     }
 
     socket.onmessage = (event) => {
+      if (disposed || session.disposed || session.socket !== socket) return
       if (typeof event.data === 'string') {
         let control = null
         try {
@@ -346,7 +370,7 @@ const connectSession = (session) => {
           return
         }
 
-        if (control.type === 'ready') {
+        if (control?.type === 'ready') {
           session.status = 'connected'
           session.errorMessage = ''
           const connectedUser = control.data?.user || getSessionUserLabel(session)
@@ -356,17 +380,16 @@ const connectSession = (session) => {
           activateSessionTerminal(session, true)
           return
         }
-        if (control.type === 'error') {
+        if (control?.type === 'error') {
           session.status = 'error'
           session.errorMessage = control.data?.message || '终端初始化失败'
           return
         }
 
         session.terminal?.write(event.data)
-      } else {
-        const reader = new FileReader()
-        reader.onload = () => session.terminal?.write(reader.result)
-        reader.readAsText(event.data, 'utf-8')
+      } else if (event.data instanceof ArrayBuffer) {
+        // xterm decodes UTF-8 across ordered binary frames, including split codepoints.
+        session.terminal?.write(new Uint8Array(event.data))
       }
     }
 
@@ -396,6 +419,7 @@ const connectSession = (session) => {
 
 const getConnectionText = (session) => {
   const labels = {
+    connected: `${session.cmd} 终端已连接`,
     idle: `已创建 ${session.cmd} 会话`,
     connecting: `正在连接 ${session.cmd}`,
     closed: `${session.cmd} 会话已断开`,
@@ -406,27 +430,32 @@ const getConnectionText = (session) => {
 
 // 添加会话
 const addSession = async (options = {}) => {
+  if (disposed) return
   const cmd = options.cmd || '/bin/sh'
-  const shouldConnect = options.connect !== false
-  const session = {
-    id: `s-${Date.now()}`,
+  const shouldConnect = options.connect === true
+  // Keep native sockets and xterm instances out of Vue's deep proxies.
+  const session = shallowReactive({
+    id: `s-${instanceId}-${++sessionSequence}`,
     cmd,
     socket: null,
     terminal: null,
     fitAddon: null,
+    inputSubscription: null,
+    frames: new Set(),
     status: 'idle',
     userMode: options.userMode || 'default',
     customUser: options.customUser || '',
     requestedUser: '',
     errorMessage: '',
     disposed: false
-  }
+  })
 
   sessions.value.push(session)
   activeSessionId.value = session.id
 
   // 等待 DOM 更新后创建终端
   await nextTick()
+  if (disposed || session.disposed) return
   createTerminalForSession(session)
   if (shouldConnect) {
     connectSession(session)
@@ -446,22 +475,40 @@ const switchSession = (id) => {
   activateSessionTerminal(session, session.status === 'connected')
 }
 
+const closeSessionSocket = (session) => {
+  const socket = session.socket
+  session.socket = null
+  if (!socket) return
+  socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
+  socket.close()
+}
+
+const disposeSession = (session) => {
+  if (session.disposed) return
+  session.disposed = true
+  session.frames.forEach(id => cancelAnimationFrame(id))
+  session.frames.clear()
+  closeSessionSocket(session)
+  session.inputSubscription?.dispose()
+  session.inputSubscription = null
+  // Terminal owns and disposes its loaded FitAddon.
+  session.terminal?.dispose()
+  session.terminal = session.fitAddon = session.terminalHost = null
+}
+
 // 移除会话
 const removeSession = (index) => {
   const session = sessions.value[index]
   if (!session) return
 
-  session.disposed = true
-  // 关闭连接
-  session.socket?.close()
-  // 销毁终端
-  session.terminal?.dispose()
+  disposeSession(session)
 
   sessions.value.splice(index, 1)
 
   // 如果删除的是当前会话，切换到其他会话
   if (activeSessionId.value === session.id) {
     activeSessionId.value = sessions.value[0]?.id || ''
+    if (activeSession.value) void activateSessionTerminal(activeSession.value)
   }
 }
 
@@ -492,8 +539,10 @@ const pasteClipboard = async () => {
   }
 
   try {
+    const socket = session.socket
     const text = await navigator.clipboard.readText()
-    session.socket.send(JSON.stringify({ type: 'input', data: text }))
+    if (disposed || session.disposed || session.socket !== socket || socket.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify({ type: 'input', data: text }))
   } catch {
     uiStore.toastError('无法读取剪贴板')
   }
@@ -528,32 +577,28 @@ onMounted(() => {
     })
   })
   themeObserver.observe(document.documentElement, { attributes: true })
+  sizeObserver = new ResizeObserver(handleResize)
+  sizeObserver.observe(terminalPanel.value)
   addSession({ cmd: '/bin/sh', connect: false })
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('resize', handleResize)
   themeObserver?.disconnect()
+  sizeObserver?.disconnect()
   // 清理所有会话
-  sessions.value.forEach(s => {
-    s.disposed = true
-    s.socket?.close()
-    s.terminal?.dispose()
-  })
+  sessions.value.forEach(disposeSession)
 })
 
 // 监听容器ID变化
-watch(() => props.containerId, async () => {
+watch([() => props.containerId, environmentId], async () => {
   // 关闭所有现有会话
-  sessions.value.forEach(s => {
-    s.disposed = true
-    s.socket?.close()
-    s.terminal?.dispose()
-  })
+  sessions.value.forEach(disposeSession)
   sessions.value = []
   activeSessionId.value = ''
   await addSession({ cmd: '/bin/sh', connect: false })
-})
+}, { flush: 'sync' })
 </script>
 
 <style scoped>
@@ -571,7 +616,7 @@ watch(() => props.containerId, async () => {
 /* 左侧会话面板 */
 .session-panel {
   width: 212px;
-  background: color-mix(in srgb, var(--bg-secondary) 76%, var(--bg-elevated));
+  background: var(--sidebar-bg);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -589,7 +634,7 @@ watch(() => props.containerId, async () => {
 
 .panel-header h4 {
   margin: 0;
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
   color: var(--text-primary);
 }
 
@@ -599,11 +644,11 @@ watch(() => props.containerId, async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-primary-500);
+  background: var(--action-primary-bg);
   border: none;
-  border: 1px solid var(--color-primary-600);
+  border: 1px solid var(--action-primary-bg);
   border-radius: 8px;
-  color: var(--text-inverse);
+  color: var(--action-primary-fg);
   cursor: pointer;
 }
 
@@ -623,7 +668,7 @@ watch(() => props.containerId, async () => {
   padding: 7px 9px;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
   margin-bottom: 4px;
 }
@@ -633,36 +678,8 @@ watch(() => props.containerId, async () => {
 }
 
 .session-item.active {
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
-  box-shadow: inset 3px 0 0 var(--color-primary-500);
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.status-dot.connected {
-  background: var(--color-success-500);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-success-500) 16%, transparent);
-}
-
-.status-dot.connecting {
-  background: var(--color-warning-500);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning-500) 14%, transparent);
-}
-
-.status-dot.error {
-  background: var(--color-danger-500);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger-500) 14%, transparent);
-}
-
-.status-dot.idle,
-.status-dot.closed {
-  background: var(--text-tertiary);
+  background: var(--sidebar-selected);
+  color: var(--text-primary);
 }
 
 .session-name {
@@ -670,7 +687,7 @@ watch(() => props.containerId, async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 .session-summary {
@@ -683,7 +700,7 @@ watch(() => props.containerId, async () => {
 .session-summary small {
   overflow: hidden;
   color: var(--text-tertiary);
-  font-size: 0.625rem;
+  font-size: var(--text-meta-size);
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -708,7 +725,7 @@ watch(() => props.containerId, async () => {
 }
 
 .btn-close:hover {
-  color: var(--color-danger-500);
+  color: var(--status-danger-fg);
 }
 
 .panel-actions {
@@ -725,7 +742,7 @@ watch(() => props.containerId, async () => {
   background: transparent;
   border: none;
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   cursor: pointer;
   padding: 0;
 }
@@ -794,13 +811,13 @@ watch(() => props.containerId, async () => {
 
 .connection-heading strong {
   color: var(--text-primary);
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   font-weight: 650;
 }
 
 .connection-heading small {
   color: var(--text-tertiary);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 .connection-icon {
@@ -808,7 +825,7 @@ watch(() => props.containerId, async () => {
   place-items: center;
   width: 34px;
   height: 34px;
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   background: var(--color-primary-100);
   border: 1px solid color-mix(in srgb, var(--color-primary-500) 24%, var(--border-subtle));
   border-radius: 8px;
@@ -827,7 +844,7 @@ watch(() => props.containerId, async () => {
 
 .connection-field > span {
   color: var(--text-secondary);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
 }
 
@@ -842,7 +859,7 @@ watch(() => props.containerId, async () => {
   border-radius: 7px;
   outline: none;
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
 }
 
 .connection-field select:focus,
@@ -864,7 +881,7 @@ watch(() => props.containerId, async () => {
 .connection-hint {
   margin: -2px 0 0;
   color: var(--text-tertiary);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   line-height: 1.5;
 }
 
@@ -873,8 +890,8 @@ watch(() => props.containerId, async () => {
   align-items: flex-start;
   gap: 7px;
   margin: -2px 0 0;
-  color: var(--color-danger-600);
-  font-size: 0.75rem;
+  color: var(--status-danger-fg);
+  font-size: var(--text-meta-size);
   line-height: 1.45;
 }
 
@@ -887,17 +904,26 @@ watch(() => props.containerId, async () => {
   min-width: 128px;
   min-height: 36px;
   padding: 0 14px;
-  border: 1px solid var(--color-primary-600);
+  border: 1px solid var(--action-primary-bg);
   border-radius: 8px;
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
-  font-size: 0.8125rem;
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
 }
 
 .btn-connect:hover:not(:disabled) {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
+}
+
+.btn-connect:active:not(:disabled),
+.btn-icon:active {
+  background: var(--action-primary-active);
+}
+
+.btn-icon:hover {
+  background: var(--action-primary-hover);
 }
 
 .btn-connect:disabled {
@@ -912,7 +938,7 @@ watch(() => props.containerId, async () => {
   align-items: center;
   justify-content: center;
   color: var(--text-tertiary);
-  font-size: 0.875rem;
+  font-size: var(--text-body-size);
 }
 
 :deep(.xterm) {

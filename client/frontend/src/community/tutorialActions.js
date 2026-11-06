@@ -5,6 +5,7 @@ export const TutorialGate = defineComponent({
   setup(_, { slots }) { return () => h('div', slots.default?.()) }
 })
 export const tutorialGateCopy = {}
+export const TutorialChat = null
 export const tutorialGoActionsEnabled = false
 export const tutorialAccessDeniedMessage = ''
 export const loadTutorialAccess = async () => true

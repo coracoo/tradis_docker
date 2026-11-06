@@ -14,19 +14,26 @@ import (
 
 const notificationChannelSecretContextPrefix = "notification_channel:"
 
-var notificationCategories = []string{"deploy_task", "git_task", "navigation_task", "volume_backup_task", "app_protection_task", "system"}
+var notificationCategories = func() []string {
+	categories := []string{"deploy_task", "git_task", "navigation_task", "volume_backup_task", "app_protection_task", "system"}
+	if databaseEdition == "full" {
+		categories = append(categories, "nas_butler_task")
+	}
+	return categories
+}()
 
 type NotificationChannel struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Enabled    bool              `json:"enabled"`
-	Categories []string          `json:"categories"`
-	Config     map[string]string `json:"config"`
-	Secrets    map[string]string `json:"-"`
-	SecretSet  bool              `json:"secretSet"`
-	CreatedAt  string            `json:"createdAt"`
-	UpdatedAt  string            `json:"updatedAt"`
+	ID                   string            `json:"id"`
+	Name                 string            `json:"name"`
+	Type                 string            `json:"type"`
+	Enabled              bool              `json:"enabled"`
+	Categories           []string          `json:"categories"`
+	UseDefaultCategories bool              `json:"useDefaultCategories"`
+	Config               map[string]string `json:"config"`
+	Secrets              map[string]string `json:"-"`
+	SecretSet            bool              `json:"secretSet"`
+	CreatedAt            string            `json:"createdAt"`
+	UpdatedAt            string            `json:"updatedAt"`
 }
 
 type NotificationDelivery struct {
@@ -113,7 +120,7 @@ func CreateNotificationChannel(channel NotificationChannel) (NotificationChannel
 	if err != nil {
 		return NotificationChannel{}, err
 	}
-	categoriesJSON, _ := json.Marshal(channel.Categories)
+	categoriesJSON := notificationChannelCategoriesJSON(channel)
 	now := time.Now().In(chinaLocation).Format(time.RFC3339)
 	_, err = db.Exec(`INSERT INTO notification_channels (id, name, type, enabled, categories_json, config_json, secret_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		channel.ID, channel.Name, channel.Type, boolToInt(channel.Enabled), string(categoriesJSON), string(configJSON), secretsJSON, now, now)
@@ -145,7 +152,7 @@ func UpdateNotificationChannel(channel NotificationChannel, replaceSecrets bool)
 	if err != nil {
 		return NotificationChannel{}, err
 	}
-	categoriesJSON, _ := json.Marshal(channel.Categories)
+	categoriesJSON := notificationChannelCategoriesJSON(channel)
 	result, err := db.Exec(`UPDATE notification_channels SET name = ?, type = ?, enabled = ?, categories_json = ?, config_json = ?, secret_json = ?, updated_at = ? WHERE id = ?`,
 		channel.Name, channel.Type, boolToInt(channel.Enabled), string(categoriesJSON), string(configJSON), secretsJSON, time.Now().In(chinaLocation).Format(time.RFC3339), channel.ID)
 	if err != nil {
@@ -168,6 +175,51 @@ func DeleteNotificationChannel(id string) error {
 		return fmt.Errorf("通知通道不存在")
 	}
 	return nil
+}
+
+// UpdateNotificationChannelPreferences changes only the requested preference
+// columns. It never reads, decrypts, rewrites or clears the endpoint or secrets.
+func UpdateNotificationChannelPreferences(id string, enabled *bool, categories []string, useDefault *bool) (NotificationChannel, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return NotificationChannel{}, err
+	}
+	defer tx.Rollback()
+	updates := []string{"updated_at = ?"}
+	args := []any{time.Now().In(chinaLocation).Format(time.RFC3339)}
+	if enabled != nil {
+		updates = append(updates, "enabled = ?")
+		args = append(args, boolToInt(*enabled))
+	}
+	if categories != nil || useDefault != nil {
+		var current string
+		if err := tx.QueryRow(`SELECT categories_json FROM notification_channels WHERE id = ?`, id).Scan(&current); err != nil {
+			return NotificationChannel{}, err
+		}
+		channel := NotificationChannel{Categories: decodeNotificationStringSlice(current), UseDefaultCategories: strings.TrimSpace(current) == "null"}
+		if categories != nil {
+			channel.Categories = normalizeNotificationChannelCategories(categories)
+			channel.UseDefaultCategories = false
+		}
+		if useDefault != nil {
+			channel.UseDefaultCategories = *useDefault
+		}
+		updates = append(updates, "categories_json = ?")
+		args = append(args, string(notificationChannelCategoriesJSON(channel)))
+	}
+	args = append(args, id)
+	result, err := tx.Exec(`UPDATE notification_channels SET `+strings.Join(updates, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
+		return NotificationChannel{}, err
+	}
+	changed, _ := result.RowsAffected()
+	if changed == 0 {
+		return NotificationChannel{}, fmt.Errorf("通知通道不存在")
+	}
+	if err := tx.Commit(); err != nil {
+		return NotificationChannel{}, err
+	}
+	return GetNotificationChannel(id)
 }
 
 func ListNotificationChannels() ([]NotificationChannel, error) {
@@ -212,7 +264,11 @@ func ListNotificationChannelsForDelivery(category string) ([]NotificationChannel
 		return nil, err
 	}
 	result := make([]NotificationChannel, 0, len(channels))
+	defaults := NotificationExternalCategories()
 	for _, channel := range channels {
+		if channel.UseDefaultCategories {
+			channel.Categories = defaults
+		}
 		if !channel.Enabled || !notificationChannelSupportsCategory(channel, category) {
 			continue
 		}
@@ -220,6 +276,7 @@ func ListNotificationChannelsForDelivery(category string) ([]NotificationChannel
 		if err != nil {
 			return nil, err
 		}
+		loaded.Categories = channel.Categories
 		result = append(result, loaded)
 	}
 	return result, nil
@@ -410,6 +467,7 @@ func scanNotificationChannel(scanner notificationChannelScanner, includeSecrets 
 	}
 	channel.Enabled = enabled == 1
 	channel.Categories = decodeNotificationStringSlice(categoriesJSON)
+	channel.UseDefaultCategories = strings.TrimSpace(categoriesJSON) == "null"
 	channel.Config = decodeNotificationStringMap(configJSON)
 	channel.SecretSet = strings.TrimSpace(secretJSON) != ""
 	if includeSecrets && channel.SecretSet {
@@ -434,10 +492,10 @@ func normalizeNotificationChannel(channel NotificationChannel) (NotificationChan
 	default:
 		return channel, fmt.Errorf("不支持的通知通道类型")
 	}
-	channel.Categories = normalizeNotificationChannelCategories(channel.Categories)
-	if len(channel.Categories) == 0 {
+	if channel.Categories == nil && !channel.UseDefaultCategories {
 		channel.Categories = append([]string(nil), notificationCategories...)
 	}
+	channel.Categories = normalizeNotificationChannelCategories(channel.Categories)
 	if channel.Config == nil {
 		channel.Config = map[string]string{}
 	}
@@ -476,6 +534,9 @@ func normalizeNotificationChannelCategories(values []string) []string {
 	seen := map[string]bool{}
 	result := []string{}
 	for _, value := range values {
+		if databaseEdition != "full" && strings.EqualFold(strings.TrimSpace(value), "nas_butler_task") {
+			continue
+		}
 		category := normalizeNotificationCategory(value)
 		if !seen[category] {
 			seen[category] = true
@@ -483,6 +544,28 @@ func normalizeNotificationChannelCategories(values []string) []string {
 		}
 	}
 	return result
+}
+
+// JSON null marks inheritance. Existing category arrays stay explicit, so an
+// upgrade never silently replaces a user's saved channel selections.
+func notificationChannelCategoriesJSON(channel NotificationChannel) []byte {
+	if channel.UseDefaultCategories {
+		return []byte("null")
+	}
+	encoded, _ := json.Marshal(channel.Categories)
+	return encoded
+}
+
+func NotificationExternalCategories() []string {
+	var raw string
+	if err := db.QueryRow(`SELECT value FROM global_settings WHERE key = 'notification_external_categories'`).Scan(&raw); err != nil {
+		// Before the settings migration, preserve the previous global filter.
+		_ = db.QueryRow(`SELECT value FROM global_settings WHERE key = 'notification_enabled_categories'`).Scan(&raw)
+	}
+	if strings.TrimSpace(raw) == "" {
+		return append([]string(nil), notificationCategories...)
+	}
+	return decodeNotificationStringSlice(raw)
 }
 
 func notificationChannelSupportsCategory(channel NotificationChannel, category string) bool {

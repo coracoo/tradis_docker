@@ -11,6 +11,11 @@ export const getSystemInfo = () => {
   return get('/system/info')
 }
 
+// Public, static NAS platform metadata; never a path or connection grant.
+export const getNASFacts = (brand = '') => get('/system/nas-facts', { brand })
+
+export const getPerformanceHistory = (params = {}, options = {}) => get('/system/metrics/history', params, options)
+
 /**
  * 获取系统统计
  * @returns {Promise}
@@ -129,7 +134,9 @@ export const getNotificationDeliveries = (id, params = {}) => get(`/notification
 
 // 默认导出
 export default {
+	getPerformanceHistory,
   getInfo: getSystemInfo,
+	getNASFacts,
   getStats: getSystemStats,
   getDiskUsage,
   getEvents: getSystemEvents,

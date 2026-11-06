@@ -88,13 +88,14 @@ func RegisterNotificationChannelRoutes(group *gin.RouterGroup) {
 }
 
 type notificationChannelRequest struct {
-	Name         string            `json:"name"`
-	Type         string            `json:"type"`
-	Enabled      *bool             `json:"enabled"`
-	Categories   []string          `json:"categories"`
-	Config       map[string]string `json:"config"`
-	Secrets      map[string]string `json:"secrets"`
-	ClearSecrets bool              `json:"clearSecrets"`
+	Name                 string            `json:"name"`
+	Type                 string            `json:"type"`
+	Enabled              *bool             `json:"enabled"`
+	Categories           []string          `json:"categories"`
+	UseDefaultCategories *bool             `json:"useDefaultCategories"`
+	Config               map[string]string `json:"config"`
+	Secrets              map[string]string `json:"secrets"`
+	ClearSecrets         bool              `json:"clearSecrets"`
 }
 
 func createNotificationChannel(c *gin.Context) {
@@ -146,17 +147,46 @@ func updateNotificationChannel(c *gin.Context) {
 		return
 	}
 	channel := notificationChannelFromRequest(current.ID, request, current.Enabled)
+	if request.Name == "" && request.Type == "" && request.Config == nil && request.Secrets == nil && !request.ClearSecrets {
+		updated, err := database.UpdateNotificationChannelPreferences(current.ID, request.Enabled, request.Categories, request.UseDefaultCategories)
+		if err != nil {
+			respondError(c, http.StatusInternalServerError, "更新通知偏好失败", err)
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+		return
+	}
+	// PUT also accepts small preference updates. Omitted fields must retain the
+	// saved endpoint and encrypted credentials when a switch is toggled.
+	if request.Name == "" {
+		channel.Name = current.Name
+	}
+	if request.Type == "" {
+		channel.Type = current.Type
+	}
+	if request.Config == nil {
+		channel.Config = current.Config
+	}
+	if request.Categories == nil {
+		channel.Categories = current.Categories
+	}
+	if request.UseDefaultCategories == nil && request.Categories == nil {
+		channel.UseDefaultCategories = current.UseDefaultCategories
+	}
 	// 仅类型未变时沿用“密钥已配置”标记；切换渠道类型后旧密钥对新类型无意义，
 	// 空密钥必须被校验拦截，而不是带着旧标记投递时才失败。
 	if strings.EqualFold(strings.TrimSpace(channel.Type), strings.TrimSpace(current.Type)) {
 		channel.SecretSet = current.SecretSet
+	}
+	if request.ClearSecrets {
+		channel.SecretSet = false
 	}
 	if err := validateNotificationChannel(channel); err != nil {
 		respondError(c, http.StatusBadRequest, err.Error(), nil)
 		return
 	}
 	replaceSecrets := request.Secrets != nil || request.ClearSecrets
-	if request.ClearSecrets {
+	if request.ClearSecrets && request.Secrets == nil {
 		channel.Secrets = map[string]string{}
 	}
 	updated, err := database.UpdateNotificationChannel(channel, replaceSecrets)
@@ -223,9 +253,13 @@ func notificationChannelFromRequest(id string, request notificationChannelReques
 	if request.Enabled != nil {
 		enabled = *request.Enabled
 	}
+	useDefault := request.Categories == nil
+	if request.UseDefaultCategories != nil {
+		useDefault = *request.UseDefaultCategories
+	}
 	return database.NotificationChannel{
 		ID: id, Name: strings.TrimSpace(request.Name), Type: strings.TrimSpace(request.Type), Enabled: enabled,
-		Categories: request.Categories, Config: request.Config, Secrets: request.Secrets,
+		Categories: request.Categories, UseDefaultCategories: useDefault, Config: request.Config, Secrets: request.Secrets,
 	}
 }
 
@@ -289,8 +323,12 @@ func eventFromNotification(notification database.Notification) notify.Event {
 	if !ok || occurred.IsZero() {
 		occurred = time.Now()
 	}
+	eventID := fmt.Sprintf("notification-%d", notification.ID)
+	if notification.ID == 0 {
+		eventID = "notification-external-" + notification.CreatedAt
+	}
 	return notify.Event{
-		ID:             fmt.Sprintf("notification-%d", notification.ID),
+		ID:             eventID,
 		EnvironmentID:  notification.EnvironmentID,
 		NotificationID: notification.ID,
 		Category:       notification.Category,

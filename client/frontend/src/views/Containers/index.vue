@@ -1,5 +1,5 @@
 <template>
-  <ResourceWorkbench class="containers-page containers-workbench" role="main" aria-label="容器管理" remote-context>
+  <ResourceWorkbench class="containers-page containers-workbench" role="main" aria-label="容器管理" remote-context :read-state="workbenchReadState">
     <template #rail>
       <section class="resource-rail" aria-label="容器状态概览">
         <article v-for="item in resourceRail" :key="item.label" class="rail-card" :class="item.tone">
@@ -52,13 +52,14 @@
         />
       </div>
       <div class="toolbar-right">
-        <template v-if="viewMode !== 'grid' && checkedContainers.length > 0 && canContainerLifecycle">
+        <template v-if="checkedContainers.length > 0 && canContainerLifecycle">
           <button
             v-ripple
             class="primary-btn"
             type="button"
             :disabled="batchWorking"
             title="批量启动已勾选的容器"
+            data-resource-action="start"
             @click="batchLifecycle('start', '启动')"
           >
             <DynamicIcon name="play" :size="16" />
@@ -66,10 +67,11 @@
           </button>
           <button
             v-ripple
-            class="secondary-btn"
+            class="secondary-btn runtime-warning"
             type="button"
             :disabled="batchWorking"
             title="批量停止已勾选的容器"
+            data-resource-action="stop"
             @click="batchLifecycle('stop', '停止')"
           >
             <DynamicIcon name="stop" :size="16" />
@@ -80,8 +82,8 @@
         <button
           v-ripple
           class="icon-btn resource-refresh-btn"
-          :class="{ 'is-spinning': loading }"
-          :disabled="loading"
+          :class="{ 'is-spinning': loading || refreshing }"
+          :disabled="loading || refreshing"
           title="刷新容器列表"
           @click="fetchContainers"
         >
@@ -113,11 +115,16 @@
     </template>
 
     <ResourceBoard>
-      <ResourcePanel>
+      <ResourcePanel
+        v-model:checked-keys="checkedContainerIds"
+        :selection-items="canContainerLifecycle ? paginatedContainers.filter(container => !container.isSelf) : []"
+        selection-key="Id"
+        :selection-disabled="loading || refreshing || dockerResources.resources.containers.loading || batchWorking || !canContainerLifecycle"
+      >
           <CardGrid
             v-if="viewMode === 'grid'"
             :items="paginatedContainers"
-            :loading="loading"
+            :loading="loading || dockerResources.resources.containers.loading"
             :skeleton-count="12"
             :empty-props="emptyProps"
           >
@@ -125,8 +132,9 @@
               <ContainerCard
                 v-for="container in items"
                 :key="container.Id"
+                :data-selection-key="container.Id"
                 :container="container"
-                :class="{ 'is-selected': isSelectedContainer(container) }"
+                :class="{ 'is-selected': isSelectedContainer(container), 'is-checked': checkedContainerIds.includes(container.Id) }"
                 @select="selectContainer(container)"
                 @start="handleStart(container)"
                 @stop="handleStop(container)"
@@ -135,7 +143,17 @@
                 @terminal="handleTerminal(container)"
                 @remove="handleRemove(container)"
                 @force-stop="handleForceStop(container)"
-              />
+                :save-remark="saveRemark"
+              >
+                <template #selection>
+                  <ResourceSelectionCheckbox
+                    :checked="checkedContainerIds.includes(container.Id)"
+                    :label="`选择容器 ${getDisplayContainerName(container)}`"
+                    :disabled="container.isSelf || batchWorking || !canContainerLifecycle"
+                    @change="toggleContainerCheck(container.Id)"
+                  />
+                </template>
+              </ContainerCard>
             </template>
           </CardGrid>
 
@@ -145,9 +163,9 @@
             :rows="paginatedContainers"
             table-key="containers-v2"
             row-key="Id"
-            :selected-key="selectedContainerId"
+            :selected-key="selectedSummaryContainer?.Id || ''"
             :row-class="getContainerRowClass"
-            :loading="loading"
+            :loading="loading || dockerResources.resources.containers.loading"
             aria-label="容器列表"
             @select="selectContainer"
             @sort="handleSort"
@@ -158,7 +176,7 @@
                 type="checkbox"
                 :checked="allVisibleChecked"
                 :indeterminate.prop="partiallyChecked"
-                :disabled="paginatedContainers.length === 0"
+                :disabled="paginatedContainers.length === 0 || !canContainerLifecycle || batchWorking"
                 title="全选/取消当前列表全部容器"
                 @click.stop
                 @change="toggleContainerCheckAll"
@@ -170,6 +188,7 @@
                 class="container-batch-check"
                 type="checkbox"
                 :checked="checkedContainerIds.includes(container.Id)"
+                :disabled="container.isSelf || !canContainerLifecycle || batchWorking"
                 title="勾选后可批量启动/停止"
                 @click.stop
                 @change="toggleContainerCheck(container.Id)"
@@ -194,15 +213,21 @@
                       <strong>{{ getDisplayContainerName(container) }}</strong>
                       <small>{{ container.Id?.substring(0, 12) || '-' }}</small>
                     </span>
-                    <span v-if="hasContainerUpdate(container)" class="container-update-tag">
-                      <DynamicIcon name="cloud-download" :size="12" />
-                      可更新
-                    </span>
                   </div>
+            </template>
+
+            <template #cell-update="{ row: container }">
+              <span v-if="hasContainerUpdate(container)" data-resource-badge="update"><DynamicIcon name="cloud-download" :size="14" />更新</span>
+              <span v-else>-</span>
             </template>
 
             <template #cell-image="{ row: container }">
               <span class="cell-mono image-cell" :title="container.Image || '<none>'">{{ formatDockerImageReference(container.Image) || '<none>' }}</span>
+            </template>
+
+            <template #cell-remark="{ row: container }">
+              <InlineRemarkInput v-if="!isRemoteEnvironment" :value="container.remark || ''" :label="`${getDisplayContainerName(container)} 备注`" :data-testid="`container-remark-${getDisplayContainerName(container)}`" :save="value => saveRemark(container, value)" />
+              <span v-else>{{ container.remark || '-' }}</span>
             </template>
 
             <template #cell-status="{ row: container }">
@@ -240,37 +265,40 @@
             </template>
 
             <template #cell-actions="{ row: container }">
-              <div v-if="canContainerLifecycle" class="cell-actions">
-                  <div class="action-buttons compact-actions">
+              <div v-if="canContainerLifecycle || canContainerLogs" class="cell-actions">
+                  <ResourceRowActions class="action-buttons compact-actions">
                     <button
-                      v-if="container.State === 'running'"
+                      v-if="canContainerLifecycle && container.State === 'running'"
                       class="table-btn stop"
                       title="停止"
+                      data-resource-action="stop"
                       @click.stop="handleStop(container)"
+                      :disabled="container.isSelf || singleActions.isRunning(environmentId + ':' + container.Id)"
                     >
                       <DynamicIcon name="stop" :size="14" />
                     </button>
                     <button
-                      v-else
-                      class="table-btn success"
+                      v-else-if="canContainerLifecycle"
+                      class="table-btn"
                       title="启动"
+                      data-resource-action="start"
                       @click.stop="handleStart(container)"
+                      :disabled="container.isSelf || singleActions.isRunning(environmentId + ':' + container.Id)"
                     >
                       <DynamicIcon name="play" :size="14" />
                     </button>
-                    <button class="table-btn warning" title="重启" @click.stop="handleRestart(container)">
-                      <DynamicIcon name="refresh" :size="14" />
+                    <button v-if="canContainerLifecycle" :disabled="container.isSelf || singleActions.isRunning(environmentId + ':' + container.Id)" class="table-btn warning" data-resource-action="restart" title="重启" @click.stop="handleRestart(container)">
+                      <DynamicIcon name="restart" :size="14" />
                     </button>
-                    <button
-                      v-if="!isRemoteEnvironment"
-                      class="table-btn row-action-more"
-                      title="更多"
-                      :class="{ 'is-active': openRowMenuId === container.Id }"
-                      @click.stop="toggleRowActionMenu(container, $event)"
-                    >
-                      <DynamicIcon name="more-vertical" :size="14" />
-                    </button>
-                  </div>
+                    <button v-if="canContainerLogs" class="table-btn" data-resource-action="logs" title="日志" @click.stop="handleLogs(container)"><DynamicIcon name="logs" :size="14" /></button>
+                    <template v-if="!isRemoteEnvironment && !container.isSelf" #secondary>
+                      <button v-if="hasContainerUpdate(container)" class="table-btn" title="更新容器" data-resource-action="update" :disabled="isContainerUpdating(container)" @click.stop="handleUpdate(container)"><DynamicIcon name="cloud-download" :size="14" /></button>
+                      <button class="table-btn" title="终端" data-resource-action="terminal" @click.stop="handleTerminal(container)"><DynamicIcon name="terminal" :size="14" /></button>
+                      <button class="table-btn" title="重置容器" data-resource-action="reset" @click.stop="handleReset(container)"><DynamicIcon name="reset" :size="14" /></button>
+                      <button class="table-btn" title="强制停止" data-resource-action="stop" @click.stop="handleForceStop(container)"><DynamicIcon name="zap" :size="14" /></button>
+                      <button class="table-btn" title="删除" data-resource-action="remove" @click.stop="handleRemove(container)"><DynamicIcon name="delete" :size="14" /></button>
+                    </template>
+                  </ResourceRowActions>
               </div>
             </template>
 
@@ -293,33 +321,26 @@
             <span class="resource-kind container">
               <DynamicIcon name="container" :size="18" />
             </span>
-            <div>
+            <div class="context-header-copy">
               <strong>{{ selectedSummaryContainer ? getDisplayContainerName(selectedSummaryContainer) : '容器概览' }}</strong>
               <span v-if="selectedSummaryContainer">{{ formatDockerImageReference(selectedSummaryContainer.Image) || '<none>' }}</span>
               <span v-else>{{ filteredContainers.length }} 个匹配结果 · {{ activeStatusLabel }}</span>
             </div>
-            <span v-if="selectedSummaryContainer && hasContainerUpdate(selectedSummaryContainer)" class="container-update-tag">
+            <InlineRemarkInput v-if="selectedSummaryContainer && !isRemoteEnvironment" class="context-header-remark" :key="selectedSummaryContainer.Id" :value="selectedSummaryContainer.remark || ''" label="容器备注" data-testid="container-detail-remark-edit" :save="value => saveRemark(selectedSummaryContainer, value)" />
+            <span v-if="selectedSummaryContainer && hasContainerUpdate(selectedSummaryContainer)" class="container-update-tag" data-resource-badge="update">
               <DynamicIcon name="cloud-download" :size="12" />
-              可更新
+              更新
             </span>
           </div>
 
           <div v-if="selectedSummaryContainer && (canContainerLifecycle || canContainerLogs)" class="context-actions">
             <button
-              v-if="!isRemoteEnvironment && hasContainerUpdate(selectedSummaryContainer)"
-              type="button"
-              class="detail-action update"
-              :disabled="isContainerUpdating(selectedSummaryContainer)"
-              @click="handleUpdate(selectedSummaryContainer)"
-            >
-              <DynamicIcon name="cloud-download" :size="15" />
-              更新
-            </button>
-            <button
               v-if="canContainerLifecycle && selectedSummaryContainer.State === 'running'"
               type="button"
-              class="detail-action stop"
+              class="detail-action success"
               @click="handleStop(selectedSummaryContainer)"
+              :disabled="selectedSummaryContainer.isSelf || singleActions.isRunning(environmentId + ':' + selectedSummaryContainer.Id)"
+              data-resource-action="stop"
             >
               <DynamicIcon name="stop" :size="15" />
               停止
@@ -329,22 +350,25 @@
               type="button"
               class="detail-action success"
               @click="handleStart(selectedSummaryContainer)"
+              :disabled="selectedSummaryContainer.isSelf || singleActions.isRunning(environmentId + ':' + selectedSummaryContainer.Id)"
+              data-resource-action="start"
             >
               <DynamicIcon name="play" :size="15" />
               启动
             </button>
-            <button v-if="canContainerLifecycle" type="button" class="detail-action warning" @click="handleRestart(selectedSummaryContainer)">
-              <DynamicIcon name="refresh" :size="15" />
+            <button v-if="canContainerLifecycle" :disabled="selectedSummaryContainer.isSelf || singleActions.isRunning(environmentId + ':' + selectedSummaryContainer.Id)" type="button" class="detail-action warning" data-resource-action="restart" @click="handleRestart(selectedSummaryContainer)">
+              <DynamicIcon name="restart" :size="15" />
               重启
             </button>
-            <button v-if="canContainerLogs" type="button" class="detail-action info" @click="handleLogs(selectedSummaryContainer)">
-              <DynamicIcon name="file-text" :size="15" />
-              Logs
+            <button v-if="canContainerLogs" type="button" class="detail-action info" data-resource-action="logs" @click="handleLogs(selectedSummaryContainer)">
+              <DynamicIcon name="logs" :size="15" />
+              日志
             </button>
-            <button v-if="!isRemoteEnvironment" type="button" class="detail-action terminal" @click="handleTerminal(selectedSummaryContainer)">
+            <button v-if="!isRemoteEnvironment" :disabled="selectedSummaryContainer.isSelf || singleActions.isRunning(environmentId + ':' + selectedSummaryContainer.Id)" type="button" class="detail-action terminal" data-resource-action="terminal" @click="handleTerminal(selectedSummaryContainer)">
               <DynamicIcon name="terminal" :size="15" />
               终端
             </button>
+            <button v-if="!isRemoteEnvironment && hasContainerUpdate(selectedSummaryContainer)" type="button" class="detail-action" data-resource-action="update" :disabled="selectedSummaryContainer.isSelf || isContainerUpdating(selectedSummaryContainer)" @click="handleUpdate(selectedSummaryContainer)"><DynamicIcon name="cloud-download" :size="15" />更新</button>
           </div>
 
           <div class="context-grid">
@@ -388,44 +412,8 @@
       </template>
     </ResourceBoard>
 
-    <AnchoredMenu
-      :open="Boolean(openRowMenuId)"
-      :anchor="rowActionMenuAnchor"
-      @update:open="handleRowActionMenuOpenChange"
-    >
-      <template v-if="activeRowActionContainer">
-        <button
-          v-if="hasContainerUpdate(activeRowActionContainer)"
-          type="button"
-          role="menuitem"
-          :disabled="isContainerUpdating(activeRowActionContainer)"
-          @click="handleUpdateFromMenu(activeRowActionContainer)"
-        >
-          <DynamicIcon name="cloud-download" :size="14" />
-          更新容器
-        </button>
-        <button type="button" role="menuitem" @click="handleLogsFromMenu(activeRowActionContainer)">
-          <DynamicIcon name="file-text" :size="14" />
-          日志
-        </button>
-        <button type="button" role="menuitem" @click="handleTerminalFromMenu(activeRowActionContainer)">
-          <DynamicIcon name="terminal" :size="14" />
-          终端
-        </button>
-        <button type="button" role="menuitem" @click="handleResetFromMenu(activeRowActionContainer)">
-          <DynamicIcon name="refresh" :size="14" />
-          重置容器
-        </button>
-        <button type="button" role="menuitem" @click="handleForceStopFromMenu(activeRowActionContainer)">
-          <DynamicIcon name="zap" :size="14" />
-          强制停止
-        </button>
-        <button type="button" role="menuitem" class="danger" @click="handleRemoveFromMenu(activeRowActionContainer)">
-          <DynamicIcon name="delete" :size="14" />
-          删除
-        </button>
-      </template>
-    </AnchoredMenu>
+
+
 
     <!-- 日志对话框 -->
     <Modal
@@ -494,6 +482,9 @@
 </template>
 
 <script setup>
+import { useExclusiveAction } from '@/composables/useExclusiveAction.js'
+const singleActions = useExclusiveAction()
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 import { ref, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import CardGrid from '@/components/data-display/CardGrid.vue'
@@ -502,14 +493,17 @@ import SearchInput from '@/components/ui/SearchInput.vue'
 import ViewToggle from '@/components/ui/ViewToggle.vue'
 import Pagination from '@/components/ui/Pagination.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
-import AnchoredMenu from '@/components/ui/AnchoredMenu.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import Modal from '@/components/feedback/Modal.vue'
 import ContainerLogs from '@/components/container/ContainerLogs.vue'
 import LiveLogPreview from '@/components/container/LiveLogPreview.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { containers, system } from '@edition/api'
+import { applyEnvironmentHeaders } from '@edition/request-environment'
 import { useUiStore } from '@/stores/ui.js'
+import { useDockerResourcesStore } from '@/stores/dockerResources.js'
+import { readMetadataOf, combineReadMetadata } from '@/utils/readMetadata.js'
+import { createTaskPoller } from '@/utils/taskPoller.js'
 import { remoteCapabilityAllowed, useEnvironmentContext } from '@/composables/useEnvironmentContext.js'
 import { useViewMode } from '@/composables/useViewMode.js'
 import { useSort } from '@/composables/useSort.js'
@@ -517,21 +511,62 @@ import DynamicIcon from '@/components/ui/DynamicIcon.vue'
 import ResourceTable from '@/components/resource-workbench/ResourceTable.vue'
 import PortLinksCell from './components/PortLinksCell.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
+import InlineRemarkInput from '@/components/resource-workbench/InlineRemarkInput.vue'
 import ResourceBoard from '@/components/resource-workbench/ResourceBoard.vue'
 import ResourcePanel from '@/components/resource-workbench/ResourcePanel.vue'
+import ResourceSelectionCheckbox from '@/components/resource-workbench/ResourceSelectionCheckbox.vue'
 import ResourceContextPanel from '@/components/resource-workbench/ResourceContextPanel.vue'
 import { usePageAction } from '@/composables/usePageAction.js'
 import { formatBytesCompact, formatDockerImageReference } from '@/utils/format.js'
 import { classifyLogLine } from '@/utils/logPresentation.js'
 import { classifyContainerStatus, containerDisplayStatus, formatContainerUptimeCn } from '@/utils/resourceStatus.js'
-import { notifyBatchResult } from '@/utils/batchFeedback.js'
+import { notifyBatchResult, runBatchTasks, summarizeBatchResults } from '@/utils/batchFeedback.js'
 
 const ContainerTerminal = defineAsyncComponent(() => import('@/components/container/ContainerTerminal.vue'))
 
 const uiStore = useUiStore()
-const { isRemoteEnvironment, environment } = useEnvironmentContext()
+const dockerResources = useDockerResourcesStore()
+const { isRemoteEnvironment, environment, environmentId } = useEnvironmentContext()
 const canContainerLifecycle = computed(() => !isRemoteEnvironment.value || remoteCapabilityAllowed(environment.value, 'container.manage'))
 const canContainerLogs = computed(() => !isRemoteEnvironment.value || remoteCapabilityAllowed(environment.value, 'container.logs'))
+const remarkSaving = ref(false)
+let remarkEditScope = null
+let remarkGeneration = 0
+let viewActive = true
+
+function isCurrentRemarkScope(scope) {
+  return viewActive && scope?.generation === remarkGeneration && scope.environmentId === environmentId.value
+}
+
+async function saveRemark(container, value) {
+  if (!container || isRemoteEnvironment.value) return false
+  if (remarkSaving.value) {
+    uiStore.toastWarning('上一条备注正在保存，本次草稿已保留，请稍后按 Enter 重试')
+    return false
+  }
+  const scope = { environmentId: environmentId.value, generation: remarkGeneration }
+  remarkEditScope = scope
+  if (!isCurrentRemarkScope(scope)) return false
+  remarkSaving.value = true
+  try {
+    await dockerResources.saveContainerRemark(getDisplayContainerName(container), value, { environmentId: scope.environmentId })
+    if (!isCurrentRemarkScope(scope) || remarkEditScope !== scope) return false
+    uiStore.toastSuccess('备注已保存')
+    return true
+  } catch (error) {
+    if (!isCurrentRemarkScope(scope) || remarkEditScope !== scope) return false
+    uiStore.toastError(`保存备注失败: ${error.message || '未知错误'}`)
+    return false
+  } finally {
+    if (isCurrentRemarkScope(scope) && remarkEditScope === scope) remarkSaving.value = false
+  }
+}
+
+watch(environmentId, () => {
+  remarkGeneration++
+  remarkEditScope = null
+  remarkSaving.value = false
+}, { flush: 'sync' })
 const route = useRoute()
 const router = useRouter()
 
@@ -543,11 +578,13 @@ const { sortState, handleSort, setSort, sortData, getSortIcon } = useSort('sort_
 const containerColumns = [
   { key: 'check', label: '', cellClass: 'cell-check', width: 40, minWidth: 36 },
   { key: 'name', label: '名称', sortable: true, cellClass: 'cell-name', width: 190, minWidth: 170, flex: true },
+  { key: 'remark', label: '备注', width: 126, minWidth: 96 },
+  { key: 'update', label: '更新', width: 84, minWidth: 76 },
   { key: 'image', label: '镜像', sortable: true, width: 180, minWidth: 140 },
-  { key: 'status', label: '状态', sortable: true, cellClass: 'status-cell', width: 96, minWidth: 88 },
   { key: 'resources', label: '资源', width: 150, minWidth: 130 },
   { key: 'ports', label: '端口', cellClass: 'ports-cell', width: 100, minWidth: 86 },
-  { key: 'actions', label: '操作', cellClass: 'cell-actions', width: 126, minWidth: 126 }
+  { key: 'status', label: '状态', sortable: true, cellClass: 'status-cell', width: 96, minWidth: 88 },
+  { key: 'actions', label: '操作', cellClass: 'cell-actions', width: 146, minWidth: 126 }
 ]
 const sortableContainerColumns = containerColumns.filter(column => column.sortable)
 const sortField = computed({
@@ -565,26 +602,45 @@ function toggleSortDirection() {
 
 // 状态
 const loading = ref(false)
-const containersList = ref([])
+const refreshing = ref(false)
+const containersList = computed(() => dockerResources.containerList)
 const containerStatsMap = ref(new Map())
+const resourceStatsReadMeta = ref(null)
+const workbenchReadState = computed(() => {
+  const state = dockerResources.resources.containers
+  return { ...state, readMeta: isRemoteEnvironment.value ? state.readMeta : combineReadMetadata(state.readMeta, resourceStatsReadMeta.value) }
+})
 const searchQuery = ref('')
 const statusFilter = ref('all') // all, running, stopped
 const currentPage = ref(1)
 const pageSize = ref(20)
 const showMoreMenu = ref(false)
 const selectedContainerId = ref('')
-const openRowMenuId = ref('')
 
-// 批量启动/停止：仅表格视图提供勾选，勾选键为容器 ID。
+// 表格与卡片共用批量启动/停止勾选，勾选键为容器 ID。
 const checkedContainerIds = ref([])
 const batchWorking = ref(false)
+let activeLifecycleBatch = null
+
+function isCurrentLifecycleBatch(scope) {
+  return activeLifecycleBatch === scope && isCurrentRemarkScope(scope)
+}
+
+function invalidateLifecycleBatch() {
+  activeLifecycleBatch?.controller.abort()
+  activeLifecycleBatch = null
+  batchWorking.value = false
+  checkedContainerIds.value = []
+}
+
+watch(environmentId, invalidateLifecycleBatch, { flush: 'sync' })
 // 批量目标取当前过滤结果中被勾选的容器，保证计数与用户可见范围一致。
 const checkedContainers = computed(() =>
-  filteredContainers.value.filter(container => checkedContainerIds.value.includes(container.Id))
+  filteredContainers.value.filter(container => !container.isSelf && checkedContainerIds.value.includes(container.Id))
 )
 const allVisibleChecked = computed(() =>
-  paginatedContainers.value.length > 0 &&
-  paginatedContainers.value.every(container => checkedContainerIds.value.includes(container.Id))
+  paginatedContainers.value.some(container => !container.isSelf) &&
+  paginatedContainers.value.filter(container => !container.isSelf).every(container => checkedContainerIds.value.includes(container.Id))
 )
 const partiallyChecked = computed(() =>
   !allVisibleChecked.value &&
@@ -592,6 +648,8 @@ const partiallyChecked = computed(() =>
 )
 
 function toggleContainerCheck(id) {
+  if (!canContainerLifecycle.value || batchWorking.value) return
+  if (paginatedContainers.value.find(container => container.Id === id)?.isSelf) return
   const next = new Set(checkedContainerIds.value)
   if (next.has(id)) next.delete(id)
   else next.add(id)
@@ -600,7 +658,8 @@ function toggleContainerCheck(id) {
 
 // 表头全选：勾选/清空当前页条目，不影响其它页已勾选的容器。
 function toggleContainerCheckAll() {
-  const visible = paginatedContainers.value.map(container => container.Id)
+  if (!canContainerLifecycle.value || batchWorking.value) return
+  const visible = paginatedContainers.value.filter(container => !container.isSelf).map(container => container.Id)
   const visibleSet = new Set(visible)
   const allChecked = visible.length > 0 && visible.every(id => checkedContainerIds.value.includes(id))
   checkedContainerIds.value = allChecked
@@ -615,29 +674,32 @@ function pruneCheckedContainers() {
   if (next.length !== checkedContainerIds.value.length) checkedContainerIds.value = next
 }
 
-// 批量启动/停止：串行逐项调用现有单容器接口，逐条隔离失败并汇总。
+// A small worker pool shares the existing single-container API and Docker pool.
 async function batchLifecycle(action, actionLabel) {
-  const targets = checkedContainers.value
+  const targets = [...checkedContainers.value]
   if (batchWorking.value || targets.length === 0) return
+  const scope = { environmentId: environmentId.value, generation: remarkGeneration, controller: new AbortController() }
+  activeLifecycleBatch = scope
   batchWorking.value = true
-  let succeeded = 0
-  const failures = []
-  for (const container of targets) {
-    try {
-      await containers[action](container.Id)
-      succeeded += 1
-    } catch (error) {
-      const name = getDisplayContainerName(container) || container.Id
-      failures.push({ name, reason: error.message || '' })
+  try {
+    const results = await runBatchTasks(targets, container => containers[action](container.Id, { environmentId: scope.environmentId, signal: scope.controller.signal }), {
+      isActive: () => isCurrentLifecycleBatch(scope)
+    })
+    if (!isCurrentLifecycleBatch(scope)) return
+    checkedContainerIds.value = []
+    await fetchContainers()
+    if (!isCurrentLifecycleBatch(scope)) return
+    notifyBatchResult(uiStore, {
+      label: `批量${actionLabel}`,
+      ...summarizeBatchResults(results, container => getDisplayContainerName(container) || container.Id)
+    })
+  } finally {
+    if (activeLifecycleBatch === scope) {
+      activeLifecycleBatch = null
+      batchWorking.value = false
     }
   }
-  batchWorking.value = false
-  checkedContainerIds.value = []
-  await fetchContainers()
-  notifyBatchResult(uiStore, { label: `批量${actionLabel}`, succeeded, failures })
 }
-const activeRowActionContainer = ref(null)
-const rowActionMenuAnchor = ref(null)
 
 // 对话框状态
 const showLogsDialog = ref(false)
@@ -652,7 +714,26 @@ let resourceStatsTimer = null
 let resourceStatsLoading = false
 let resetStreamStop = null
 let resetLogSequence = 0
-const containerUpdatePollTimers = new Map()
+const updateTaskPoller = createTaskPoller({
+  read: (id, options, meta) => containers.getUpdateTask(id, {
+    ...options,
+    headers: applyEnvironmentHeaders(`/containers/tasks/${encodeURIComponent(id)}`, 'GET', options.headers || {}, meta.environmentId)
+  }),
+  onTerminal: async (task, meta) => {
+    if (meta.environmentId !== environmentId.value) return
+    setContainerUpdating(meta.containerId, false)
+    const status = String(task?.status || '').toLowerCase()
+    if (['success', 'completed'].includes(status)) uiStore.toastSuccess?.(`容器 ${meta.name} 更新完成`)
+    else if (['cancelled', 'canceled'].includes(status)) uiStore.toastInfo(`容器 ${meta.name} 更新已取消`)
+    else uiStore.toastError(`容器 ${meta.name} 更新失败${task?.error ? ': ' + task.error : ''}`)
+    await fetchContainers()
+  },
+  onError: (error, meta) => {
+    if (meta.environmentId !== environmentId.value) return
+    setContainerUpdating(meta.containerId, false)
+    uiStore.toastError(`状态跟踪已停止，后台任务未被取消：${error.message || '连接失败'}`)
+  }
+})
 const updatingContainerIds = ref(new Set())
 
 // 空状态配置
@@ -732,7 +813,7 @@ function getContainerState(container) {
 }
 
 function getContainerRowClass(container) {
-  return `state-${getContainerState(container)}`
+  return `state-${getContainerState(container)}${checkedContainerIds.value.includes(container.Id) ? ' is-checked' : ''}`
 }
 
 // 格式化端口（列表显示，按 PublicPort:PrivatePort 去重 IPv4/IPv6 重复）
@@ -900,7 +981,7 @@ watch(() => Math.max(1, Math.ceil(filteredContainers.value.length / pageSize.val
 
 const selectedSummaryContainer = computed(() => {
   if (selectedContainerId.value) {
-    const selected = enrichedContainers.value.find(container => container.Id === selectedContainerId.value)
+    const selected = paginatedContainers.value.find(container => container.Id === selectedContainerId.value)
     if (selected) return selected
   }
   return paginatedContainers.value.find(container => container.State === 'running') || paginatedContainers.value[0] || null
@@ -942,7 +1023,6 @@ function hasContainerUpdate(container) {
 
 function selectContainer(container) {
   selectedContainerId.value = container?.Id || ''
-  closeRowActionMenu()
 }
 
 function isSelectedContainer(container) {
@@ -963,37 +1043,20 @@ function closeMoreMenu() {
   showMoreMenu.value = false
 }
 
-function toggleRowActionMenu(container, event) {
-  if (openRowMenuId.value === container?.Id) {
-    closeRowActionMenu()
-    return
-  }
-  openRowMenuId.value = container?.Id || ''
-  activeRowActionContainer.value = container || null
-  rowActionMenuAnchor.value = event?.currentTarget || null
-}
-
-function closeRowActionMenu() {
-  openRowMenuId.value = ''
-  activeRowActionContainer.value = null
-  rowActionMenuAnchor.value = null
-}
-
-function handleRowActionMenuOpenChange(open) {
-  if (!open) closeRowActionMenu()
-}
-
 async function fetchContainers() {
-  loading.value = true
+  const target = environmentId.value
+  loading.value = !dockerResources.resources.containers.loaded
+  refreshing.value = true
   try {
-    const data = await containers.list({ all: true })
-    containersList.value = data || []
+    await dockerResources.loadContainerList({ environmentId: target, force: true })
+    if (target !== environmentId.value) return
     pruneCheckedContainers()
     await focusContainerFromRoute()
   } catch (error) {
     console.error('获取容器列表失败:', error)
   } finally {
     loading.value = false
+    refreshing.value = false
   }
 }
 
@@ -1033,10 +1096,11 @@ watch(
 )
 
 async function fetchResourceStats() {
-  if (resourceStatsLoading) return
+  if (resourceStatsLoading || document.visibilityState === 'hidden') return
   resourceStatsLoading = true
   try {
     const data = await system.getStats()
+    resourceStatsReadMeta.value = readMetadataOf(data)
     const map = new Map()
     const statsList = data?.container_stats || []
     for (const item of statsList) {
@@ -1045,6 +1109,7 @@ async function fetchResourceStats() {
     }
     containerStatsMap.value = map
   } catch (error) {
+    resourceStatsReadMeta.value = { ...(resourceStatsReadMeta.value || {}), stale: true, partial: true }
     console.error('获取容器资源占用失败:', error)
   } finally {
     resourceStatsLoading = false
@@ -1055,6 +1120,7 @@ function startResourceStatsRefresh() {
   stopResourceStatsRefresh()
   if (isRemoteEnvironment.value) {
     containerStatsMap.value = new Map()
+    resourceStatsReadMeta.value = null
     return
   }
   fetchResourceStats()
@@ -1072,7 +1138,12 @@ function openCreateDialog() {
   uiStore.toastInfo('新建容器功能开发中...')
 }
 
-async function handleStart(container) {
+function handleStart(container) {
+  if (container?.isSelf) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleStartOnce(container))
+}
+
+async function handleStartOnce(container) {
   try {
     await containers.start(container.Id)
     await fetchContainers()
@@ -1082,7 +1153,12 @@ async function handleStart(container) {
   }
 }
 
-async function handleStop(container) {
+function handleStop(container) {
+  if (container?.isSelf) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleStopOnce(container))
+}
+
+async function handleStopOnce(container) {
   try {
     await containers.stop(container.Id)
     await fetchContainers()
@@ -1092,7 +1168,12 @@ async function handleStop(container) {
   }
 }
 
-async function handleRestart(container) {
+function handleRestart(container) {
+  if (container?.isSelf) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleRestartOnce(container))
+}
+
+async function handleRestartOnce(container) {
   try {
     await containers.restart(container.Id)
     await fetchContainers()
@@ -1102,7 +1183,12 @@ async function handleRestart(container) {
   }
 }
 
-async function handleForceStop(container) {
+function handleForceStop(container) {
+  if (container?.isSelf) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleForceStopOnce(container))
+}
+
+async function handleForceStopOnce(container) {
   const name = (container.Names?.[0] || '').replace(/^\//, '') || container.Id?.slice(0, 12)
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -1123,7 +1209,14 @@ async function handleForceStop(container) {
   }
 }
 
-async function handleRemove(container) {
+function handleRemove(container) {
+  if (container?.isSelf) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleRemoveOnce(container))
+}
+
+async function handleRemoveOnce(container) {
+  if (container?.isSelf) return
+  const target = environmentId.value
   const name = (container.Names?.[0] || '').replace(/^\//, '')
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -1135,7 +1228,8 @@ async function handleRemove(container) {
     return
   }
   try {
-    await containers.remove(container.Id, { force: container.State === 'running' })
+    if (target !== environmentId.value) return
+    await containers.remove(container.Id, { force: container.State === 'running' }, { environmentId: target })
     await fetchContainers()
   } catch (error) {
     console.error('删除容器失败:', error)
@@ -1143,7 +1237,12 @@ async function handleRemove(container) {
   }
 }
 
-async function pruneContainers() {
+function pruneContainers() {
+  return singleActions.run(environmentId.value + ":" + ("prune"), () => pruneContainersOnce())
+}
+
+async function pruneContainersOnce() {
+  const target = environmentId.value
   closeMoreMenu()
   const confirmed = await uiStore.confirm({
     type: 'danger',
@@ -1155,7 +1254,8 @@ async function pruneContainers() {
     return
   }
   try {
-    await containers.prune()
+    if (target !== environmentId.value) return
+    await containers.prune({ environmentId: target })
     await fetchContainers()
   } catch (error) {
     console.error('清理容器失败:', error)
@@ -1169,18 +1269,9 @@ function handleLogs(container) {
 }
 
 function handleTerminal(container) {
+  if (container?.isSelf) return
   selectedContainer.value = container
   showTerminalDialog.value = true
-}
-
-function handleLogsFromMenu(container) {
-  closeRowActionMenu()
-  handleLogs(container)
-}
-
-function handleTerminalFromMenu(container) {
-  closeRowActionMenu()
-  handleTerminal(container)
 }
 
 function appendResetLog(rawLine) {
@@ -1197,7 +1288,13 @@ function appendResetLog(rawLine) {
   resetLogs.value = resetLogs.value.slice(-100)
 }
 
-async function handleReset(container) {
+function handleReset(container) {
+  if (container?.isSelf) return
+  if (resettingContainer.value) return
+  return singleActions.run(environmentId.value + ":" + (container.Id), () => handleResetOnce(container))
+}
+
+async function handleResetOnce(container) {
   const name = (container?.Names?.[0] || '').replace(/^\//, '') || container?.Id?.slice(0, 12) || '容器'
   const confirmed = await uiStore.confirm({
     type: 'warning',
@@ -1237,12 +1334,8 @@ async function handleReset(container) {
   })
 }
 
-function handleResetFromMenu(container) {
-  closeRowActionMenu()
-  handleReset(container)
-}
-
 async function handleUpdate(container) {
+  const targetEnvironment = environmentId.value
   if (isContainerUpdating(container)) {
     uiStore.toastWarning('该容器已有更新任务正在运行')
     return
@@ -1254,11 +1347,14 @@ async function handleUpdate(container) {
     message: `将拉取 "${formatDockerImageReference(container?.Image) || '当前镜像'}" 的最新版本，并保留 "${name}" 的配置和挂载重新创建容器。`,
     confirmText: '后台更新'
   })
-  if (!confirmed) return
+  if (!confirmed || targetEnvironment !== environmentId.value) return
 
   try {
-    const result = await containers.startUpdateTask(container.Id, { pull: true })
+    const result = await containers.startUpdateTask(container.Id, { pull: true }, {
+      headers: applyEnvironmentHeaders(`/containers/${encodeURIComponent(container.Id)}/update/tasks`, 'POST', {}, targetEnvironment)
+    })
     if (!result?.taskId) throw new Error('未获取到任务 ID')
+    if (targetEnvironment !== environmentId.value) return
     setContainerUpdating(container.Id, true)
     uiStore.toastInfo(`容器 ${name} 已转入后台更新`)
     pollContainerUpdateTask(result.taskId, name, container.Id)
@@ -1268,40 +1364,8 @@ async function handleUpdate(container) {
   }
 }
 
-function handleUpdateFromMenu(container) {
-  closeRowActionMenu()
-  handleUpdate(container)
-}
-
-async function pollContainerUpdateTask(taskId, name, containerId) {
-  const normalizedTaskId = String(taskId || '')
-  if (!normalizedTaskId) return
-  try {
-    const task = await containers.getUpdateTask(normalizedTaskId)
-    const status = String(task?.status || '').toLowerCase()
-    if (['success', 'completed'].includes(status)) {
-      containerUpdatePollTimers.delete(normalizedTaskId)
-      setContainerUpdating(containerId, false)
-      uiStore.toastSuccess?.(`容器 ${name} 更新完成`)
-      await fetchContainers()
-      return
-    }
-    if (['error', 'failed'].includes(status)) {
-      containerUpdatePollTimers.delete(normalizedTaskId)
-      setContainerUpdating(containerId, false)
-      uiStore.toastError(`容器 ${name} 更新失败${task?.error ? `: ${task.error}` : ''}`)
-      await fetchContainers()
-      return
-    }
-  } catch (error) {
-    console.error('读取容器更新任务失败:', error)
-  }
-
-  const timer = window.setTimeout(() => {
-    containerUpdatePollTimers.delete(normalizedTaskId)
-    void pollContainerUpdateTask(normalizedTaskId, name, containerId)
-  }, 2000)
-  containerUpdatePollTimers.set(normalizedTaskId, timer)
+function pollContainerUpdateTask(taskId, name, containerId) {
+  return updateTaskPoller.start(taskId, { name, containerId, environmentId: environmentId.value })
 }
 
 function isContainerUpdating(container) {
@@ -1317,16 +1381,6 @@ function setContainerUpdating(containerId, updating) {
   updatingContainerIds.value = next
 }
 
-function handleRemoveFromMenu(container) {
-  closeRowActionMenu()
-  handleRemove(container)
-}
-
-function handleForceStopFromMenu(container) {
-  closeRowActionMenu()
-  handleForceStop(container)
-}
-
 // 点击外部关闭下拉菜单
 function handleClickOutside(e) {
   const dropdown = document.querySelector('.dropdown-wrapper')
@@ -1338,26 +1392,85 @@ function handleClickOutside(e) {
 usePageAction({ create: openCreateDialog })
 
 onMounted(() => {
-  fetchContainers()
+  void dockerResources.loadContainerList({ environmentId: environmentId.value })
+    .then(() => focusContainerFromRoute())
+    .catch(error => uiStore.toastError(error.message || '获取容器列表失败'))
   startResourceStatsRefresh()
   document.addEventListener('click', handleClickOutside)
 })
 
 watch(isRemoteEnvironment, startResourceStatsRefresh)
 
+watch(environmentId, () => {
+  updateTaskPoller.stopAll()
+  updatingContainerIds.value = new Set()
+  selectedContainerId.value = ''
+  checkedContainerIds.value = []
+  void fetchContainers()
+})
+
 onUnmounted(() => {
+  viewActive = false
+  remarkGeneration++
+  invalidateLifecycleBatch()
   stopResourceStatsRefresh()
   resetStreamStop?.()
-  for (const timer of containerUpdatePollTimers.values()) {
-    window.clearTimeout(timer)
-  }
-  containerUpdatePollTimers.clear()
+  updateTaskPoller.dispose()
   updatingContainerIds.value = new Set()
   document.removeEventListener('click', handleClickOutside)
 })
 </script>
 
 <style scoped>
+.remark-field {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remark-field small {
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+
+.remark-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.remark-input:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: 2px;
+}
+
+.remark-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  border: 0;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.remark-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remark-button:hover {
+  color: var(--text-primary);
+}
+
 .container-batch-check {
   width: 15px;
   height: 15px;
@@ -1391,7 +1504,7 @@ onUnmounted(() => {
 .hero-copy h1 {
   margin: 0;
   color: var(--ops-ink);
-  font-size: clamp(1.65rem, 1.75vw, 2.25rem);
+  font-size: var(--text-page-size);
   line-height: 1.12;
   font-weight: 800;
   letter-spacing: 0;
@@ -1576,8 +1689,8 @@ onUnmounted(() => {
 }
 
 .sort-direction-btn:hover {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .sort-direction-btn.is-placeholder {
@@ -1650,7 +1763,7 @@ onUnmounted(() => {
 }
 
 .dropdown-item.danger {
-  color: var(--color-danger-600);
+  color: var(--status-danger-fg);
 }
 
 .dropdown-item.danger:hover {
@@ -1708,11 +1821,9 @@ onUnmounted(() => {
 }
 
 .resource-list-card :deep(.container-card.is-selected) {
-  border-color: color-mix(in srgb, var(--ops-green) 62%, var(--ops-line));
-  box-shadow:
-    inset 4px 0 0 var(--ops-green),
-    0 18px 42px color-mix(in srgb, var(--ops-green) 14%, transparent);
-  animation: resource-card-select var(--motion-duration-fast) var(--motion-ease-out);
+  border-color: var(--border-default);
+  background: var(--bg-selected);
+  box-shadow: none;
 }
 
 .resource-list-card :deep(.container-info) {
@@ -1788,7 +1899,7 @@ onUnmounted(() => {
   min-height: 42px;
   padding: 0 8px;
   border-bottom: 1px solid var(--ops-line);
-  background: rgba(238, 243, 247, 0.96);
+  background: var(--bg-elevated);
 }
 
 .table-head > span,
@@ -1802,7 +1913,7 @@ onUnmounted(() => {
   border: 0;
   background: transparent;
   color: var(--ops-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1849,7 +1960,7 @@ onUnmounted(() => {
 
 .sort-icon.asc,
 .sort-icon.desc {
-  color: var(--color-primary-500);
+  color: var(--status-primary-fg);
 }
 
 .resource-row > [role="cell"] {
@@ -1891,17 +2002,11 @@ onUnmounted(() => {
 
 .resource-row:active {
   background: var(--ops-row-active);
-  transform: scale(0.992);
 }
 
 .resource-row.selected {
-  animation: resource-row-select var(--motion-duration-fast) var(--motion-ease-out);
-  background: var(--ops-row-hover);
-  box-shadow: inset 4px 0 0 var(--ops-green);
-}
-
-.resource-row.selected .resource-kind {
-  animation: resource-kind-pop var(--motion-duration-fast) var(--motion-ease-out);
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 0 var(--border-default);
 }
 
 @keyframes resource-row-compress {
@@ -1913,45 +2018,6 @@ onUnmounted(() => {
   }
   100% {
     transform: none;
-  }
-}
-
-@keyframes resource-row-select {
-  0% {
-    transform: scale(1);
-    background: var(--ops-row-hover);
-  }
-  44% {
-    transform: scale(0.988);
-    background: var(--ops-row-hover);
-  }
-  100% {
-    transform: scale(1);
-    background: var(--ops-row-hover);
-  }
-}
-
-@keyframes resource-kind-pop {
-  0% {
-    transform: scale(0.94);
-  }
-  60% {
-    transform: scale(1.04);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes resource-card-select {
-  0% {
-    transform: translateY(0) scale(0.985);
-  }
-  70% {
-    transform: translateY(0) scale(1.006);
-  }
-  100% {
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -1987,11 +2053,11 @@ onUnmounted(() => {
   gap: 4px;
   flex: 0 0 auto;
   padding: 3px 7px;
-  border: 1px solid color-mix(in srgb, var(--ops-amber) 40%, var(--ops-line));
+  border: 1px solid color-mix(in srgb, var(--status-info-fg) 40%, var(--ops-line));
   border-radius: 999px;
-  background: var(--ops-amber-soft);
-  color: var(--ops-amber);
-  font-size: 0.6875rem;
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
+  font-size: var(--text-meta-size);
   font-weight: 700;
   line-height: 1;
 }
@@ -2036,7 +2102,7 @@ onUnmounted(() => {
 .name-stack small {
   color: var(--ops-muted);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .cell-mono {
@@ -2057,7 +2123,8 @@ onUnmounted(() => {
   box-sizing: border-box;
   color: var(--text-secondary);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6875rem;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .resource-empty {
@@ -2073,23 +2140,18 @@ onUnmounted(() => {
   justify-content: start;
   gap: 4px;
   min-height: 20px;
-  padding: 2px 5px;
+  padding: 0;
   box-sizing: border-box;
   overflow: hidden;
   min-width: 0;
-  border-left: 2px solid var(--color-info-500);
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--bg-tertiary) 72%, transparent);
+  background: transparent;
   white-space: nowrap;
 }
 
-.resource-usage-cell .resource-metric:nth-child(2) { border-left-color: var(--color-primary-500); }
-.resource-usage-cell .resource-metric:nth-child(3) { border-left-color: var(--color-success-500); }
-.resource-usage-cell .resource-metric:nth-child(4) { border-left-color: var(--color-warning-500); }
 
 .resource-metric-label {
   color: var(--text-tertiary);
-  font-size: 0.625rem;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -2102,6 +2164,8 @@ onUnmounted(() => {
 }
 
 .cell-actions {
+  width: 100%;
+  min-width: 0;
   white-space: nowrap;
 }
 
@@ -2115,7 +2179,7 @@ onUnmounted(() => {
 }
 
 .compact-actions {
-  width: max-content;
+  width: 100%;
   max-width: 100%;
 }
 
@@ -2135,49 +2199,52 @@ onUnmounted(() => {
 .table-btn.is-active {
   color: var(--ops-ink);
   border-color: var(--ops-strong-line);
-  background: color-mix(in srgb, var(--ops-panel) 70%, var(--ops-green) 10%);
+  background: var(--bg-selected);
 }
 
 .table-btn.success {
-  color: var(--color-success-600);
+  color: var(--status-success-fg);
   background: var(--color-success-100);
 }
 
 .table-btn.success:hover:not(:disabled) {
-  color: var(--color-success-700);
+  color: var(--status-success-fg);
   background: var(--color-success-200);
 }
 
-.table-btn.stop,
 .table-btn.danger {
-  color: var(--color-danger-600);
-  background: var(--color-danger-100);
+  color: var(--status-danger-fg);
+  background: transparent;
 }
+
+.table-btn.danger:hover:not(:disabled) {
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
+}
+
+.table-btn.stop,
+.table-btn.warning {
+  color: var(--status-warning-fg);
+  background: transparent;
+}
+
+.secondary-btn.runtime-warning { color: var(--status-warning-fg); }
+.secondary-btn.runtime-warning:hover:not(:disabled) { color: var(--status-warning-fg); background: var(--status-warning-bg); }
 
 .table-btn.stop:hover:not(:disabled),
-.table-btn.danger:hover:not(:disabled) {
-  color: var(--color-danger-700);
-  background: var(--color-danger-200);
-}
-
-.table-btn.warning {
-  color: var(--color-warning-700);
-  background: var(--color-warning-100);
-}
-
 .table-btn.warning:hover:not(:disabled) {
-  color: var(--color-warning-700);
-  background: var(--color-warning-200);
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
 }
 
 .table-btn.info {
-  color: var(--color-primary-600);
-  background: var(--color-primary-100);
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
 }
 
 .table-btn.info:hover:not(:disabled) {
-  color: var(--color-primary-700);
-  background: var(--color-primary-200);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .resource-context-panel {
@@ -2238,7 +2305,7 @@ onUnmounted(() => {
 .context-grid span,
 .section-label {
   color: var(--ops-muted);
-  font-size: 0.71875rem;
+  font-size: var(--text-meta-size);
   font-weight: 800;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -2276,9 +2343,9 @@ onUnmounted(() => {
 }
 
 .view-summary span.active {
-  color: var(--ops-green-strong);
-  background: var(--ops-green-soft);
-  font-weight: 800;
+  color: var(--status-primary-fg);
+  background: var(--color-primary-100);
+  font-weight: 600;
 }
 
 .detail-lines {
@@ -2306,7 +2373,7 @@ onUnmounted(() => {
 .detail-lines b {
   align-self: center;
   color: var(--ops-muted);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .log-stream-preview {
@@ -2321,11 +2388,7 @@ onUnmounted(() => {
   padding: 12px;
   border: 1px solid var(--ops-line);
   border-radius: 12px;
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ops-ink) 5%, transparent) 1px, transparent 1px),
-    linear-gradient(180deg, color-mix(in srgb, var(--ops-ink) 5%, transparent) 1px, transparent 1px),
-    color-mix(in srgb, var(--ops-panel) 78%, transparent);
-  background-size: 18px 18px;
+  background: var(--bg-elevated);
   overflow: hidden;
 }
 
@@ -2363,16 +2426,16 @@ onUnmounted(() => {
 .reset-container-summary > div > span {
   color: var(--text-tertiary);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
 }
 
 .reset-mode {
   padding: 3px 7px;
-  color: var(--color-info-700);
+  color: var(--status-info-fg);
   background: color-mix(in srgb, var(--color-info-500) 10%, var(--bg-elevated));
   border: 1px solid color-mix(in srgb, var(--color-info-500) 24%, var(--border-subtle));
   border-radius: 5px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 600;
 }
 
@@ -2461,7 +2524,7 @@ onUnmounted(() => {
 
 .rail-copy span,
 .rail-card small {
-  font-size: 0.7rem;
+  font-size: var(--text-meta-size);
 }
 
 @media (max-width: 1280px) {

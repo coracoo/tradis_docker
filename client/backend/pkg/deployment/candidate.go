@@ -48,6 +48,18 @@ type DeploymentOptions struct {
 	Pull      bool `json:"pull"`
 	Rebuild   bool `json:"rebuild"`
 	Replace   bool `json:"replace"`
+	// Offline is opt-in so ordinary Compose/AppStore behavior and existing
+	// candidate digests remain unchanged. Agent callers set it server-side.
+	Offline bool `json:"offline,omitempty"`
+	// CreateOnly materializes the project and runs `docker compose create`
+	// without starting containers. It is only valid with AutoStart=false.
+	CreateOnly bool `json:"create_only,omitempty"`
+	// DeclaredFilesOnly pins configuration loaders to this candidate's files.
+	// False preserves ordinary Compose/AppStore defaults and candidate hashes.
+	DeclaredFilesOnly bool `json:"declared_files_only,omitempty"`
+	// PinProjectName keeps staged inspection and execution on the same Compose
+	// identity. Opt-in preserves existing manual Compose/AppStore loader policy.
+	PinProjectName bool `json:"pin_project_name,omitempty"`
 }
 
 // DeploymentCandidate is the transport-neutral deployment input shared by a
@@ -92,12 +104,25 @@ func NormalizeDeploymentCandidate(candidate DeploymentCandidate) (DeploymentCand
 	if !candidateHasServices(candidate.ComposeYAML) {
 		return DeploymentCandidate{}, candidateInputError("compose_yaml must contain services")
 	}
+	if candidate.Options.Offline {
+		if err := validateOfflineComposeCandidate(candidate); err != nil {
+			return DeploymentCandidate{}, err
+		}
+	}
+	if candidate.Options.CreateOnly && candidate.Options.AutoStart {
+		return DeploymentCandidate{}, candidateInputError("create_only requires auto_start=false")
+	}
 
 	files, err := normalizeDeploymentFiles(candidate.Files)
 	if err != nil {
 		return DeploymentCandidate{}, err
 	}
 	candidate.Files = files
+	if candidate.Options.DeclaredFilesOnly {
+		if err := ValidateComposeFileBundle(candidate); err != nil {
+			return DeploymentCandidate{}, err
+		}
+	}
 
 	digest := HashDeploymentCandidate(candidate)
 	provided := strings.TrimSpace(candidate.CandidateHash)
@@ -113,6 +138,15 @@ func NormalizeDeploymentCandidate(candidate DeploymentCandidate) (DeploymentCand
 	}
 	candidate.CandidateHash = digest
 	return candidate, nil
+}
+
+// ComposeContentHash is the stable identity used to verify that a migration
+// created the target compose file before cleanup. It matches the text written
+// by writeCandidateFiles.
+func ComposeContentHash(composeYAML string) string {
+	normalized := normalizeCandidateText(composeYAML)
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
 }
 
 func normalizeCandidateVersion(version int) int {

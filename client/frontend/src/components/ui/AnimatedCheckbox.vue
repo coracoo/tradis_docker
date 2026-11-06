@@ -99,7 +99,7 @@ function handleChange(event) {
 
 .animated-checkbox__path {
   fill: none;
-  stroke: white;
+  stroke: var(--action-primary-fg);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -110,8 +110,8 @@ function handleChange(event) {
 
 .animated-checkbox__input:checked + .animated-checkbox__box,
 .animated-checkbox__input:indeterminate + .animated-checkbox__box {
-  border-color: var(--color-primary-500);
-  background: var(--color-primary-500);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-500) 12%, transparent);
 }
 
@@ -124,11 +124,11 @@ function handleChange(event) {
   width: 8px;
   height: 2px;
   border-radius: 1px;
-  background: white;
+  background: var(--action-primary-fg);
 }
 
 .animated-checkbox__input:focus-visible + .animated-checkbox__box {
-  outline: 2px solid var(--color-primary-500);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 

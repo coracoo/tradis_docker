@@ -84,8 +84,8 @@ function toggle() {
 }
 
 .switch-toggle[data-on='true'] .switch-toggle__track {
-  border-color: var(--color-primary-500);
-  background: var(--color-primary-500);
+  border-color: var(--action-primary-bg);
+  background: var(--action-primary-bg);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-500) 12%, transparent);
 }
 
@@ -107,7 +107,7 @@ function toggle() {
 }
 
 .switch-toggle:focus-visible {
-  outline: 2px solid var(--color-primary-500);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
   border-radius: 5px;
 }

@@ -5,8 +5,10 @@ import (
 	"dockerpanel/backend/pkg/database"
 	"dockerpanel/backend/pkg/settings"
 	"dockerpanel/backend/pkg/system"
+	"encoding/json"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -32,23 +34,103 @@ func listAILogs(c *gin.Context) {
 	}
 
 	db := database.GetDB()
-	rows, err := db.Query("SELECT id, scope, level, message, details, created_at FROM ai_logs ORDER BY id DESC LIMIT ?", limit)
+	rows, err := queryVisibleAILogs(c.Request.Context(), db, limit)
 	if err != nil {
 		respondError(c, http.StatusInternalServerError, "Failed to query ai logs", err)
 		return
 	}
-	defer rows.Close()
-
 	items := make([]aiLogItem, 0, limit)
-	for rows.Next() {
-		var it aiLogItem
-		if err := rows.Scan(&it.ID, &it.Scope, &it.Level, &it.Message, &it.Details, &it.CreatedAt); err != nil {
-			respondError(c, http.StatusInternalServerError, "Failed to scan ai logs", err)
-			return
-		}
+	for _, row := range rows {
+		it := aiLogItem{ID: int(row.ID), Scope: row.Scope, Level: row.Level, Message: row.Message, Details: row.Details, CreatedAt: row.CreatedAt}
+		details := publicAILogDetails(it.Message.String, it.Details.String)
+		it.Details = sql.NullString{String: details, Valid: details != ""}
 		items = append(items, it)
 	}
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"items": items})
+}
+
+var aiLogPublicReference = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+var aiLogPublicAmount = regexp.MustCompile(`^[0-9]{1,30}(?:\.[0-9]{1,12})?$`)
+var aiLogPublicCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// Shared HTTP boundary. Detailed provider diagnostics remain in the local
+// log store; the model settings UI only needs budget, usage and cost metadata.
+func publicAILogDetails(message, raw string) string {
+	if message != "adk_model_budget" && message != "adk_model_done" {
+		return ""
+	}
+	var details map[string]any
+	if len(raw) > 1<<20 || json.Unmarshal([]byte(raw), &details) != nil {
+		return ""
+	}
+	public := publicAILogObservation(details)
+	if message == "adk_model_done" {
+		observation, _ := details["observation"].(map[string]any)
+		public = map[string]any{"observation": publicAILogObservation(observation)}
+		if usage, ok := details["usage"].(map[string]any); ok {
+			counts, _ := usage["counts"].(map[string]any)
+			publicUsage := map[string]any{"counts": publicAILogNumbers(counts, "promptTokens", "completionTokens", "totalTokens", "cachedTokens", "cacheWriteTokens", "reasoningTokens", "inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")}
+			if invalid, ok := usage["invalidFields"].([]any); ok && len(invalid) > 0 {
+				publicUsage["invalidFields"] = []string{"invalid_usage"}
+			}
+			public["usage"] = publicUsage
+		}
+	}
+	encoded, _ := json.Marshal(public)
+	return string(encoded)
+}
+
+func publicAILogObservation(details map[string]any) map[string]any {
+	public := map[string]any{}
+	for _, key := range []string{"requestId", "modelKey"} {
+		if value, ok := details[key].(string); ok && aiLogPublicReference.MatchString(value) {
+			public[key] = value
+		}
+	}
+	if budget, ok := details["budget"].(map[string]any); ok {
+		value := publicAILogNumbers(budget, "inputTokens", "outputReserveTokens", "contextWindow", "warningPercent", "utilizationPercent")
+		publicAILogEnum(value, budget, "status", "not_configured", "profile_unavailable", "below_threshold", "near_limit", "over_limit", "usage_unknown")
+		publicAILogEnum(value, budget, "basis", "json_bytes_div_3_estimate", "provider_usage")
+		publicAILogEnum(value, budget, "usageStatus", "unknown")
+		public["budget"] = value
+	}
+	if cost, ok := details["cost"].(map[string]any); ok {
+		value := publicAILogNumbers(cost, "inputTokens", "outputTokens")
+		publicAILogEnum(value, cost, "status", "price_not_configured", "profile_unavailable", "usage_unknown", "usage_inconsistent", "price_invalid", "estimated")
+		publicAILogEnum(value, cost, "basis", "provider_usage_user_rates")
+		if amount, ok := cost["amount"].(string); ok && aiLogPublicAmount.MatchString(amount) {
+			value["amount"] = amount
+		}
+		if currency, ok := cost["currency"].(string); ok && aiLogPublicCurrency.MatchString(currency) {
+			value["currency"] = currency
+		}
+		public["cost"] = value
+	}
+	return public
+}
+
+func publicAILogNumbers(details map[string]any, keys ...string) map[string]any {
+	public := map[string]any{}
+	for _, key := range keys {
+		if value, ok := details[key].(float64); ok && value >= 0 && value <= 1e15 {
+			public[key] = value
+		}
+	}
+	return public
+}
+
+func publicAILogEnum(public, details map[string]any, key string, choices ...string) {
+	value, ok := details[key].(string)
+	if !ok {
+		return
+	}
+	for _, choice := range choices {
+		if value == choice {
+			public[key] = value
+			return
+		}
+	}
 }
 
 func checkAIEnabled(c *gin.Context) bool {

@@ -1,0 +1,16 @@
+# Public probe build context: never send runtime data, credentials or private
+# application source when building from the repository root.
+**
+!client/
+!client/Dockerfile.storage-probe
+!client/Dockerfile.storage-probe.dockerignore
+!client/backend/
+!client/backend/go.mod
+!client/backend/go.sum
+!client/backend/pkg/
+!client/backend/pkg/storageprobe/
+!client/backend/pkg/storageprobe/*.go
+client/backend/pkg/storageprobe/*_test.go
+!client/backend/cmd/
+!client/backend/cmd/tradis-storage-probe/
+!client/backend/cmd/tradis-storage-probe/main.go

@@ -1,7 +1,27 @@
 <template>
   <ResourceWorkbench>
     <template #toolbar>
-      <div class="toolbar workbench-toolbar">
+      <div class="catalog-toolbar">
+      <div class="toolbar category-toolbar">
+        <div class="category-tabs-wrapper">
+          <ScrollableTabs v-model="selectedCategory" :options="categoryFilterOptions" aria-label="分类筛选" />
+        </div>
+        <div class="toolbar-right">
+          <span v-if="targetArchitecture" class="app-version" title="按当前目标 Docker 架构筛选">{{ targetArchitecture }}</span>
+          <div class="store-status-chip" data-resource-badge="store-status" :data-status="appStoreIndicatorTone" :class="`is-${appStoreIndicatorTone}`" :title="appStoreTooltip" :aria-label="appStoreTooltip">
+            <StatusIndicator :status="appStoreIndicatorTone" />
+            <span class="store-status-text">商城 {{ appStoreIndicatorLabel }}</span>
+          </div>
+          <div class="store-status-chip meta-status-chip" data-resource-badge="store-status" :data-status="appStoreMetaTone" :class="`is-${appStoreMetaTone}`" :title="appStoreMetaTooltip" :aria-label="appStoreMetaTooltip">
+            <StatusIndicator :status="appStoreMetaTone" />
+            <span class="store-status-text">模板 {{ appStoreMetaLabel }}</span>
+          </div>
+          <button v-ripple class="refresh-btn resource-refresh-btn" :class="{ 'is-spinning': loading }" :disabled="loading" title="强制刷新应用列表" @click="refreshAppStore">
+            <DynamicIcon class="resource-refresh-icon" name="refresh" :size="18" />
+          </button>
+        </div>
+      </div>
+      <div class="toolbar filter-toolbar workbench-toolbar">
         <div class="toolbar-left workbench-toolbar-left">
         <SearchInput
           v-model="searchQuery"
@@ -42,46 +62,8 @@
             </div>
           </div>
         </div>
-        <!-- 分类筛选 -->
-        <div class="category-tabs-wrapper">
-          <ScrollableTabs
-            v-model="selectedCategory"
-            :options="categoryFilterOptions"
-            aria-label="分类筛选"
-            compact
-          />
         </div>
-        </div>
-        <div class="toolbar-right">
-        <div
-          class="store-status-chip"
-          :class="`is-${appStoreIndicatorTone}`"
-          :title="appStoreTooltip"
-          :aria-label="appStoreTooltip"
-        >
-          <span class="store-status-dot"></span>
-          <span class="store-status-text">商城 {{ appStoreIndicatorLabel }}</span>
-        </div>
-        <div
-          class="store-status-chip meta-status-chip"
-          :class="`is-${appStoreMetaTone}`"
-          :title="appStoreMetaTooltip"
-          :aria-label="appStoreMetaTooltip"
-        >
-          <span class="store-status-dot"></span>
-          <span class="store-status-text">模板 {{ appStoreMetaLabel }}</span>
-        </div>
-        <button
-          v-ripple
-          class="refresh-btn resource-refresh-btn"
-          :class="{ 'is-spinning': loading }"
-          :disabled="loading"
-          title="强制刷新应用列表"
-          @click="refreshAppStore"
-        >
-          <DynamicIcon class="resource-refresh-icon" name="refresh" :size="18" />
-        </button>
-        </div>
+      </div>
       </div>
     </template>
 
@@ -90,24 +72,21 @@
     <!-- 应用网格 -->
     <div v-if="loading" class="loading-grid">
       <div v-for="i in 12" :key="i" class="app-card skeleton">
-        <div class="app-left">
+        <div class="app-card-heading">
           <div class="app-skeleton-logo"></div>
-          <div class="app-skeleton-deploy"></div>
+          <div class="app-heading-content">
+            <div class="app-skeleton-title"></div>
+            <div class="app-card-meta"><div class="app-skeleton-category"></div></div>
+          </div>
         </div>
         <div class="app-content">
-          <div class="app-header">
-            <div class="header-left">
-              <div class="app-skeleton-title"></div>
-              <div class="app-skeleton-version"></div>
-            </div>
-            <div class="app-skeleton-category"></div>
-          </div>
           <div class="app-skeleton-description">
             <span></span>
             <span></span>
             <span class="short"></span>
           </div>
         </div>
+        <div class="app-card-actions"><div class="app-card-versions"><div class="app-skeleton-version"></div></div><div class="app-skeleton-deploy"></div></div>
       </div>
     </div>
 
@@ -127,39 +106,41 @@
           class="app-card"
           @click="handleOpenAppDetail(app)"
         >
-          <!-- 左侧：Icon + 部署按钮 -->
-          <div class="app-left">
+          <img v-if="appScreenshot(app) && !failedScreenshots[app.id]" class="app-card-cover" :src="appScreenshot(app)" alt="" loading="lazy" aria-hidden="true" @error="failedScreenshots[app.id] = true" />
+          <div class="app-card-heading">
             <DynamicAppIcon
               :name="app.name"
-              :src="app.logo"
-              size="lg"
+              :src="catalogIconSource(app.logo)"
+              prefer-bundled
+              fallback-image="/app-art/tradis-app-default.png"
+              size="xl"
               rounded="10px"
             />
-            <button
-              class="deploy-btn"
-              :class="{ 'is-loading': deployingAppId === app.id }"
-              :disabled="deployingAppId"
-              :data-tour="index === 0 ? 'appstore-deploy' : undefined"
-              @click.stop="goToDeploy(app)"
-            >
-              <span v-if="deployingAppId === app.id" class="btn-spinner"></span>
-              <span class="btn-text">{{ deployingAppId === app.id ? '加载' : '部署' }}</span>
-            </button>
-          </div>
-
-          <!-- 右侧：头部信息 + 描述 -->
-          <div class="app-content">
-            <div class="app-header">
-              <h3 class="app-name" :title="app.name">{{ app.name }}</h3>
-              <span v-if="shouldShowDeployCount(app)" class="deploy-count">
+            <div class="app-heading-content">
+              <FadingScrollText as="h3" class="app-name" :title="app.name">{{ app.name }}</FadingScrollText>
+              <div class="app-card-meta">
+              <span v-if="shouldShowDeployCount(app)" class="deploy-count" title="官方模板部署量">
                 <DynamicIcon name="download" :size="12" />
                 {{ formatDeployCount(app.deployment_count) }}
               </span>
-              <span class="app-version">{{ app.version || 'latest' }}</span>
               <span class="app-category">{{ getCategoryCN(app.category) }}</span>
+              </div>
             </div>
+          </div>
+          <div class="app-content">
             <AppDescriptionTooltip :text="app.description" />
           </div>
+          <footer class="app-card-actions">
+            <div class="app-card-versions">
+              <span class="app-version">{{ app.version || 'latest' }}</span>
+              <span v-if="app.architectures?.length" class="app-version">{{ containerPlatformLabel(app.architectures) }}</span>
+            </div>
+            <button class="yaml-btn" :aria-label="`查看 ${app.name} YAML`" @click.stop="openYaml(app)">YAML</button>
+            <button class="deploy-btn" :class="{ 'is-loading': deployingAppId === app.id }" :disabled="!!deployingAppId" :data-tour="index === 0 ? 'appstore-deploy' : undefined" @click.stop="goToDeploy(app)">
+              <span v-if="deployingAppId === app.id" class="btn-spinner"></span>
+              {{ deployingAppId === app.id ? '加载' : '部署' }}
+            </button>
+          </footer>
         </div>
       </div>
       
@@ -179,6 +160,13 @@
         已加载全部 {{ sortedApps.length }} 个应用
       </div>
     </div>
+
+    <Modal v-model:visible="showYamlModal" :title="`${yamlAppName} · YAML`" width="900px">
+      <div v-if="yamlLoading" class="yaml-message" role="status">正在加载 YAML…</div>
+      <div v-else-if="yamlError" class="yaml-message" role="alert">{{ yamlError }}</div>
+      <pre v-else class="yaml-preview" tabindex="0" aria-label="完整 Compose YAML"><code>{{ yamlContent }}</code></pre>
+      <template #footer><button class="btn btn-secondary" @click="showYamlModal = false">关闭</button></template>
+    </Modal>
 
     <!-- 应用详情对话框 -->
     <Modal
@@ -209,7 +197,9 @@
           <div class="header-left">
             <DynamicAppIcon 
               :name="selectedApp.name" 
-              :src="selectedApp.logo" 
+              :src="catalogIconSource(selectedApp.logo)"
+              prefer-bundled
+              fallback-image="/app-art/tradis-app-default.png"
               size="xl" 
               rounded="12px"
             />
@@ -222,18 +212,18 @@
                   <DynamicIcon name="download" :size="14" />
                   {{ formatDeployCount(selectedApp.deployment_count) }}
                 </span>
-                <a v-if="selectedApp.website" :href="selectedApp.website" target="_blank" class="link-btn">
+                <a v-if="externalUrl(selectedApp.website)" :href="externalUrl(selectedApp.website)" target="_blank" rel="noopener noreferrer" class="link-btn">
                   <DynamicIcon name="globe" :size="14" />
                   官网
                 </a>
-                <a v-if="selectedApp.tutorial" :href="selectedApp.tutorial" target="_blank" class="link-btn">
+                <a v-if="externalUrl(selectedApp.tutorial)" :href="externalUrl(selectedApp.tutorial)" target="_blank" rel="noopener noreferrer" class="link-btn">
                   <DynamicIcon name="book" :size="14" />
                   文档
                 </a>
               </div>
             </div>
           </div>
-          <button class="btn btn-primary btn-deploy" @click="goToDeploy(selectedApp)">
+          <button class="btn btn-primary btn-deploy" :disabled="containerPlatformCompatibility(targetArchitecture, selectedApp.architectures) === 'unsupported'" :title="containerPlatformCompatibility(targetArchitecture, selectedApp.architectures) === 'unsupported' ? '应用与当前目标 Docker 架构不兼容' : ''" @click="goToDeploy(selectedApp)">
             <DynamicIcon name="rocket" :size="18" />
             立即部署
           </button>
@@ -246,11 +236,11 @@
           </div>
 
           <!-- 截图展示 -->
-          <div v-if="selectedApp.screenshots?.length" class="detail-screenshots">
+          <div v-if="appScreenshots(selectedApp).length" class="detail-screenshots">
             <h4>截图预览</h4>
             <div class="screenshot-list">
               <img
-                v-for="(url, idx) in selectedApp.screenshots"
+                v-for="(url, idx) in appScreenshots(selectedApp)"
                 :key="idx"
                 :src="url"
                 @click="previewImage(url)"
@@ -289,23 +279,63 @@
 </template>
 
 <script setup>
+import { externalUrl } from '@/utils/externalUrl.js'
 import { ref, onMounted, computed } from 'vue'
+import { containerPlatformCompatibility, containerPlatformLabel } from '@/utils/containerPlatform.js'
 import { useRouter } from 'vue-router'
 import SearchInput from '@/components/ui/SearchInput.vue'
 import ScrollableTabs from '@/components/ui/ScrollableTabs.vue'
 import Modal from '@/components/feedback/Modal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import DynamicAppIcon from '@/components/ui/DynamicAppIcon.vue'
+import { catalogIconSource, catalogImageSource } from '@/utils/appIcons.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import StatusIndicator from '@/components/ui/StatusIndicator.vue'
 import ResourceWorkbench from '@/components/resource-workbench/ResourceWorkbench.vue'
+import FadingScrollText from '@/components/ui/FadingScrollText.vue'
 import AppDescriptionTooltip from './components/AppDescriptionTooltip.vue'
 import { useAppStore } from '@/composables/useAppStore.js'
+import { getAppDetail } from '@/api/appstore.js'
 import { formatTime } from '@/utils/format.js'
 import { useOverlayController } from '@/composables/useOverlayController.js'
 
 const router = useRouter()
 const previewPanelRef = ref(null)
 const previewImageUrl = ref(null)
+const failedScreenshots = ref({})
+const showYamlModal = ref(false)
+const yamlAppName = ref('应用')
+const yamlContent = ref('')
+const yamlLoading = ref(false)
+const yamlError = ref('')
+let yamlRequest = 0
+
+function appScreenshots(app) {
+  return (Array.isArray(app.screenshots) ? app.screenshots : [])
+    .map(catalogImageSource)
+    .filter(source => /^(https?:\/\/|\/(?!\/))/i.test(source))
+}
+
+function appScreenshot(app) { return appScreenshots(app)[0] || '' }
+
+async function openYaml(app) {
+  const request = ++yamlRequest
+  yamlAppName.value = app.name
+  yamlContent.value = ''
+  yamlError.value = ''
+  yamlLoading.value = true
+  showYamlModal.value = true
+  try {
+    const detail = await getAppDetail(app.id)
+    if (request !== yamlRequest) return
+    yamlContent.value = detail?.compose || ''
+    if (!yamlContent.value.trim()) yamlError.value = '此模板未提供 Compose YAML。'
+  } catch {
+    if (request === yamlRequest) yamlError.value = '无法加载 YAML，请关闭后重试。'
+  } finally {
+    if (request === yamlRequest) yamlLoading.value = false
+  }
+}
 
 function closeImagePreview() {
   previewImageUrl.value = null
@@ -330,6 +360,7 @@ const {
   selectedApp,
   detailLoading,
   lastFetchAt,
+  targetArchitecture,
   // 分页
   pageSize,
   hasMore,
@@ -352,7 +383,6 @@ const {
   loadMore,
   handleSortChange,
   handleSearch,
-  truncateDescription,
   formatDeployCount
 } = useAppStore()
 
@@ -366,9 +396,16 @@ const categoryFilterOptions = computed(() =>
   categories.value.map(cat => ({ value: cat.id, label: cat.name, count: cat.count }))
 )
 
-const appStoreIndicatorTone = computed(() => appStoreStatus.value?.level || 'error')
+const appStoreIndicatorTone = computed(() => {
+  const status = appStoreStatus.value
+  if (!status) return 'neutral'
+  if (status.connected === false && status.cdnConfigured === false && status.originConfigured === false) return 'neutral'
+  return status.level || (status.connected ? 'success' : 'error')
+})
 
 const appStoreIndicatorLabel = computed(() => {
+  if (!appStoreStatus.value) return '未知'
+  if (appStoreStatus.value.connected === false && appStoreStatus.value.cdnConfigured === false && appStoreStatus.value.originConfigured === false) return '未配置'
   if (appStoreStatus.value?.connected && appStoreStatus.value?.cdnConfigured) return 'CDN'
   if (appStoreStatus.value?.originConfigured) return '源站'
   if (appStoreStatus.value?.connected) return '缓存'
@@ -387,11 +424,6 @@ const appStoreTooltip = computed(() => {
   return parts.join('\n')
 })
 
-function shortHash(value) {
-  if (!value) return '无'
-  return value.length > 20 ? `${value.slice(0, 12)}…${value.slice(-6)}` : value
-}
-
 function shouldShowDeployCount(app) {
   if (!app || Number(app.deployment_count || 0) <= 0) return false
   if (app.show_deployment_count === false) return false
@@ -404,11 +436,11 @@ function shouldShowDeployCount(app) {
 }
 
 const appStoreMetaTone = computed(() => {
-  if (metaStatusLoading.value) return 'warning'
+  if (metaStatusLoading.value) return 'info'
   const state = appStoreMetaStatus.value?.state
   if (state === 'synced') return 'success'
-  if (state === 'empty' || state === 'unknown') return 'error'
-  if (appStoreMetaStatus.value?.needsRefresh || state === 'missing_local') return 'warning'
+  if (!state || state === 'empty' || state === 'unknown') return 'neutral'
+  if (appStoreMetaStatus.value?.needsRefresh || state === 'missing_local') return 'info'
   if (state === 'cache_only') return 'warning'
   return 'error'
 })
@@ -439,20 +471,11 @@ const appStoreMetaTooltip = computed(() => {
     `状态：${appStoreMetaLabel.value}`,
     `说明：${appStoreMetaStatus.value?.summary || '尚未获取模板版本信息'}`
   ]
-  if (local?.version_hash || local?.versionHash) {
-    parts.push(`本地哈希：${shortHash(local.version_hash || local.versionHash)}`)
-  }
   if (local?.fetched_at || local?.fetchedAt || lastFetchAt.value) {
     parts.push(`本地更新时间：${formatTime(local?.fetched_at || local?.fetchedAt || lastFetchAt.value)}`)
   }
-  if (remote?.version_hash || remote?.versionHash) {
-    parts.push(`远端哈希：${shortHash(remote.version_hash || remote.versionHash)}`)
-  }
   if (remote?.generated_at || remote?.generatedAt) {
     parts.push(`远端生成时间：${formatTime(remote.generated_at || remote.generatedAt)}`)
-  }
-  if (remote?.source) {
-    parts.push(`远端来源：${remote.source}`)
   }
   if (metaStatusLoading.value) {
     parts.push('模板状态刷新中...')
@@ -492,8 +515,7 @@ function handleScroll(e) {
 
 // 打开应用详情
 async function handleOpenAppDetail(app) {
-  await openAppDetail(app)
-  showDetailModal.value = true
+  if (await openAppDetail(app)) showDetailModal.value = true
 }
 
 // 跳转到部署页面
@@ -554,54 +576,56 @@ onMounted(() => {
   margin: 0;
 }
 
+.catalog-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; width: 100%; }
+.category-toolbar {
+  min-height: var(--resource-rail-height, 68px);
+  padding: 8px 10px;
+  background: var(--resource-surface);
+  border: 1px solid var(--resource-line);
+  border-radius: var(--panel-radius);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
+}
+.filter-toolbar { min-height: var(--resource-toolbar-height, 68px); }
+.yaml-message { padding: 24px; color: var(--resource-muted); }
+.yaml-preview {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--resource-line);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--resource-ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-meta-size);
+  line-height: 1.6;
+  white-space: pre;
+}
+
 .store-status-chip {
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--bg-secondary);
 }
 
 .store-status-chip.is-success {
-  border-color: var(--color-success-300);
-  background: color-mix(in srgb, var(--color-success-500) 8%, var(--bg-secondary));
+  color: var(--status-success-fg);
 }
 
 .store-status-chip.is-warning {
-  border-color: var(--color-warning-300);
-  background: color-mix(in srgb, var(--color-warning-500) 10%, var(--bg-secondary));
+  color: var(--status-warning-fg);
 }
 
 .store-status-chip.is-error {
-  border-color: var(--color-danger-300);
-  background: color-mix(in srgb, var(--color-danger-500) 8%, var(--bg-secondary));
+  color: var(--status-danger-fg);
 }
 
-.store-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.store-status-chip.is-success {
-  color: var(--color-success-600);
-}
-
-.store-status-chip.is-warning {
-  color: var(--color-warning-700);
-}
-
-.store-status-chip.is-error {
-  color: var(--color-danger-600);
-}
+.store-status-chip.is-info { color: var(--status-info-fg); }
+.store-status-chip.is-neutral { color: var(--status-neutral-fg); }
 
 .store-status-text {
   color: var(--text-primary);
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -696,7 +720,7 @@ onMounted(() => {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-md);
   z-index: 100;
   padding: 4px;
 }
@@ -719,7 +743,7 @@ onMounted(() => {
 }
 
 .select-option.active {
-  color: var(--color-primary-600);
+  color: var(--status-primary-fg);
   font-weight: 500;
 }
 
@@ -739,8 +763,8 @@ onMounted(() => {
 /* 加载骨架屏 */
 .loading-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
 }
 
 .app-card.skeleton {
@@ -841,18 +865,20 @@ onMounted(() => {
 
 .apps-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--catalog-grid-min-width), 1fr));
   align-content: start;
-  gap: 12px;
+  gap: var(--catalog-grid-gap);
+  padding: 2px 4px 16px 2px;
 }
 
 /* 骨架屏也使用相同布局 */
 .loading-grid {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-  padding: 0;
+  grid-template-columns: repeat(auto-fill, minmax(var(--catalog-grid-min-width), 1fr));
+  gap: var(--catalog-grid-gap);
+  align-content: start;
+  padding: 2px 4px 16px 2px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   min-height: 0;
@@ -871,8 +897,8 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 10px 24px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  background: var(--action-secondary-bg);
+  border: 1px solid var(--action-secondary-border);
   border-radius: 8px;
   color: var(--text-secondary);
   font-size: 0.875rem;
@@ -881,7 +907,7 @@ onMounted(() => {
 }
 
 .load-more-btn:hover {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-hover);
   border-color: var(--border-default);
   color: var(--text-primary);
 }
@@ -905,24 +931,54 @@ onMounted(() => {
 
 .all-loaded {
   color: var(--resource-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-meta-size);
 }
 
 .app-card {
+  position: relative;
+  isolation: isolate;
   min-width: 0;
   display: flex;
+  flex-direction: column;
   gap: 12px;
-  padding: 13px;
+  padding: var(--catalog-card-padding);
   background: var(--resource-surface);
   border: 1px solid var(--resource-line);
   border-radius: 10px;
   color: var(--resource-ink);
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
-  min-height: 108px;
+  min-height: var(--catalog-card-min-height);
+  height: var(--catalog-card-min-height);
   /* P1: 列表交错动画 */
   animation: cardSlideUp var(--motion-duration-slow) var(--motion-ease-out) backwards;
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
 }
+
+.app-card-cover {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  opacity: 0.14;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, black, transparent 85%);
+}
+
+.app-card-heading { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.app-card-heading > :deep(.dynamic-app-icon) { flex: 0 0 56px; width: 56px; height: 56px; }
+.app-card-heading :deep(.generated-icon .icon-white) { width: 34px; height: 34px; font-size: 34px; }
+.app-heading-content { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); align-items: start; gap: 8px; flex: 1; min-width: 0; text-align: left; }
+.app-card-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; }
+.app-card-meta .app-category { margin-left: 0; min-width: 0; max-width: 8em; flex-shrink: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app-card-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--resource-line); }
+.app-card-versions { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; overflow: hidden; }
+.app-card-versions .app-version { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yaml-btn { min-height: var(--control-height-sm); padding: 6px 10px; border: 1px solid var(--action-secondary-border); border-radius: 8px; color: var(--resource-muted); background: var(--action-secondary-bg); font-size: var(--text-meta-size); cursor: pointer; }
+.yaml-btn:hover { color: var(--resource-ink); background: var(--action-secondary-hover); }
 
 /* 交错延迟 - 基于索引的动画延迟 */
 .app-card:nth-child(1) { animation-delay: 0ms; }
@@ -952,20 +1008,20 @@ onMounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .app-card {
     animation: none;
-  }
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
+}
 }
 
 .app-card:hover,
 .app-card:focus-within {
   z-index: 2;
-  border-color: color-mix(in srgb, var(--resource-accent) 45%, var(--resource-line));
+  border-color: var(--border-default);
   background: var(--bg-elevated);
-  transform: translateY(-1px);
-  box-shadow: none;
+  box-shadow: var(--surface-hover-shadow);
 }
 
 .app-card:active {
-  transform: translateY(-1px);
+  background: var(--bg-tertiary);
   transition-duration: var(--motion-duration-micro);
 }
 
@@ -983,7 +1039,7 @@ onMounted(() => {
 .app-left .deploy-btn {
   width: 52px;
   padding: 6px 0;
-  font-size: 0.68rem;
+  font-size: var(--text-meta-size);
   min-width: auto;
   white-space: nowrap;
   overflow: hidden;
@@ -997,14 +1053,21 @@ onMounted(() => {
 .app-content {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
+.app-content :deep(.app-description-tooltip__trigger) {
+  --fading-text-height: 4.5em;
+}
+
 /* 头部：左侧自适应 + 类型置顶右 */
 .app-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-height: 24px;
@@ -1022,15 +1085,14 @@ onMounted(() => {
 }
 
 .app-name {
+  --fading-text-height: 2.7em;
+  line-height: 1.35;
   color: var(--resource-ink);
-  font-size: 0.86rem;
+  font-size: 1rem;
   font-weight: 700;
   margin: 0;
-  flex: 1;
-  min-width: 60px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 .app-category {
@@ -1038,7 +1100,7 @@ onMounted(() => {
   border-radius: 5px;
   background: var(--ops-muted-soft);
   color: var(--resource-muted);
-  font-size: 0.64rem;
+  font-size: var(--text-meta-size);
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -1046,7 +1108,7 @@ onMounted(() => {
 .app-version {
   color: var(--resource-muted);
   font-family: var(--font-mono, 'JetBrains Mono', monospace);
-  font-size: 0.58rem;
+  font-size: var(--text-meta-size);
   flex-shrink: 0;
   padding: 1px 4px;
   border-radius: 4px;
@@ -1058,7 +1120,7 @@ onMounted(() => {
   align-items: center;
   gap: 1px;
   color: var(--resource-muted);
-  font-size: 0.58rem;
+  font-size: var(--text-meta-size);
   flex-shrink: 0;
 }
 
@@ -1074,8 +1136,9 @@ onMounted(() => {
   justify-content: center;
   gap: 6px;
   padding: 8px 16px;
-  background: var(--color-primary-500);
-  color: var(--text-inverse);
+  min-height: var(--control-height-sm);
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
   border: none;
   border-radius: 8px;
   font-size: 0.8125rem;
@@ -1088,15 +1151,12 @@ onMounted(() => {
 }
 
 .deploy-btn:hover:not(:disabled) {
-  background: var(--color-primary-600);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--color-primary-500-20);
+  background: var(--action-primary-hover);
 }
 
 /* P2: 按钮 active 态微反馈 */
 .deploy-btn:active:not(:disabled) {
-  transform: scale(0.98);
-  box-shadow: 0 2px 6px var(--color-primary-500-20);
+  background: var(--action-primary-active);
   transition-duration: var(--motion-duration-micro);
 }
 
@@ -1106,14 +1166,14 @@ onMounted(() => {
 }
 
 .deploy-btn.is-loading {
-  background: var(--color-primary-400);
+  background: var(--action-primary-bg);
 }
 
 .btn-spinner {
   width: 14px;
   height: 14px;
-  border: 2px solid color-mix(in srgb, var(--text-inverse) 30%, transparent);
-  border-top-color: var(--text-inverse);
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -1229,7 +1289,7 @@ onMounted(() => {
 }
 
 .info-row h2 {
-  font-size: 1.5rem;
+  font-size: var(--text-dialog-size);
   font-weight: 600;
   margin: 0;
   color: var(--text-primary);
@@ -1238,7 +1298,7 @@ onMounted(() => {
 .category-badge {
   padding: 4px 12px;
   background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  color: var(--status-primary-fg);
   border-radius: 6px;
   font-size: 0.75rem;
   font-weight: 500;
@@ -1258,7 +1318,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   padding: 12px 24px;
-  font-size: 1rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -1293,21 +1353,22 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   padding: 10px 20px;
-  background: var(--color-primary);
+  min-height: var(--control-height);
+  background: var(--action-primary-bg);
   border: none;
   border-radius: 8px;
-  color: white;
-  font-size: 0.9375rem;
+  color: var(--action-primary-fg);
+  font-size: var(--text-body-size);
   font-weight: 500;
   cursor: pointer;
   transition: all var(--motion-duration-quick) var(--motion-ease-out);
 }
 
 .btn-deploy:hover {
-  background: var(--color-primary-dark);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px var(--shadow-primary);
+  background: var(--action-primary-hover);
 }
+
+.btn-deploy:active { background: var(--action-primary-active); }
 
 .detail-body {
   border-top: 1px solid var(--border-subtle);
@@ -1319,7 +1380,7 @@ onMounted(() => {
 }
 
 .detail-description h4 {
-  font-size: 0.875rem;
+  font-size: var(--text-section-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0 0 12px;
@@ -1335,7 +1396,7 @@ onMounted(() => {
 }
 
 .detail-screenshots h4 {
-  font-size: 0.875rem;
+  font-size: var(--text-section-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0 0 12px;
@@ -1374,23 +1435,25 @@ onMounted(() => {
 }
 
 .btn-secondary {
-  background: var(--bg-secondary);
+  background: var(--action-secondary-bg);
   color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--action-secondary-border);
 }
 
 .btn-secondary:hover {
-  background: var(--bg-tertiary);
+  background: var(--action-secondary-hover);
 }
 
 .btn-primary {
-  background: var(--color-primary-500);
-  color: white;
+  background: var(--action-primary-bg);
+  color: var(--action-primary-fg);
 }
 
 .btn-primary:hover {
-  background: var(--color-primary-600);
+  background: var(--action-primary-hover);
 }
+
+.btn-primary:active { background: var(--action-primary-active); }
 
 /* 图片预览 */
 .image-preview-overlay {
@@ -1468,26 +1531,20 @@ onMounted(() => {
     align-items: stretch;
   }
   
-  .toolbar-left {
-    flex-direction: row;
-    align-items: stretch;
-    flex-wrap: wrap;
-    min-width: auto;
+  .catalog-toolbar .filter-toolbar .toolbar-left {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 112px;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
   }
 
-  .workbench-toolbar-left > .search-input-wrapper {
-    flex: 1 1 100%;
+  .catalog-toolbar .filter-toolbar .toolbar-left > .search-input-wrapper,
+  .catalog-toolbar .filter-toolbar .toolbar-left > .sort-control {
     width: 100%;
     min-width: 0;
     max-width: 100%;
-    height: 40px;
-  }
-
-  .workbench-toolbar .workbench-toolbar-left > .sort-control {
-    flex: 0 0 120px;
-    width: 120px;
-    min-width: 120px;
-    max-width: 120px;
     min-height: 38px;
   }
   
@@ -1496,21 +1553,22 @@ onMounted(() => {
     flex: 1 1 100px;
     width: auto;
     min-width: 0;
-    margin: 0 50px 0 0;
+    margin: 0;
   }
 
-  .workbench-toolbar .toolbar-right {
-    position: absolute;
-    right: 12px;
-    bottom: 12px;
-    width: auto;
+  .catalog-toolbar .category-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
-
-  .store-status-chip {
-    display: none;
-  }
+  .catalog-toolbar .category-toolbar .toolbar-right { width: auto; gap: 4px; margin-left: 0; }
+  .category-toolbar .store-status-chip { width: 24px; height: 28px; padding: 0; justify-content: center; }
+  .category-toolbar .store-status-text { display: none; }
   
-  .apps-grid {
+  .apps-grid,
+  .loading-grid {
     grid-template-columns: 1fr;
   }
   
@@ -1520,7 +1578,7 @@ onMounted(() => {
   }
   
   .info-row h2 {
-    font-size: 1.125rem;
+    font-size: var(--text-dialog-size);
   }
   
   .image-preview-overlay {

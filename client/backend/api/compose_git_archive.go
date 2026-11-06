@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +28,13 @@ const (
 var fullGitCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
 func validatePublicDownloadURL(raw string) error {
+	return validatePublicDownloadURLWithContext(context.Background(), raw)
+}
+
+func validatePublicDownloadURLWithContext(ctx context.Context, raw string) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return fmt.Errorf("下载地址必须是无认证信息的 HTTPS URL")
@@ -34,7 +43,10 @@ func validatePublicDownloadURL(raw string) error {
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") {
 		return fmt.Errorf("下载地址不能指向本机或局域网")
 	}
-	addresses, err := net.LookupIP(host)
+	addresses, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
 	if err != nil {
 		return fmt.Errorf("无法解析下载地址: %w", err)
 	}
@@ -86,7 +98,23 @@ func rejectGitSubmoduleClone(destination string) error {
 }
 
 func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
-	gzipReader, err := gzip.NewReader(reader)
+	return extractGitHubTarGzWithContext(context.Background(), reader, destination)
+}
+
+type gitArchiveContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (reader gitArchiveContextReader) Read(p []byte) (int, error) {
+	if cause := context.Cause(reader.ctx); cause != nil {
+		return 0, cause
+	}
+	return reader.reader.Read(p)
+}
+
+func extractGitHubTarGzWithContext(ctx context.Context, reader io.Reader, destination string) (string, error) {
+	gzipReader, err := gzip.NewReader(gitArchiveContextReader{ctx: ctx, reader: reader})
 	if err != nil {
 		return "", fmt.Errorf("源码归档不是有效的 gzip: %w", err)
 	}
@@ -98,6 +126,9 @@ func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
 	rootName := ""
 
 	for {
+		if cause := context.Cause(ctx); cause != nil {
+			return "", cause
+		}
 		header, err := tarReader.Next()
 		if err == io.EOF {
 			break
@@ -146,7 +177,7 @@ func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
 			if err := os.MkdirAll(target, 0755); err != nil {
 				return "", err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg, '\x00': // Also accept the legacy NUL regular-file flag.
 			if header.Size < 0 {
 				return "", fmt.Errorf("源码归档包含无效文件大小")
 			}
@@ -165,7 +196,7 @@ func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			_, copyErr := io.CopyN(file, tarReader, header.Size)
+			_, copyErr := io.CopyN(file, gitArchiveContextReader{ctx: ctx, reader: tarReader}, header.Size)
 			closeErr := file.Close()
 			if copyErr != nil {
 				return "", copyErr
@@ -182,6 +213,9 @@ func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
 		}
 	}
 
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	if rootName == "" {
 		return "", fmt.Errorf("源码归档为空")
 	}
@@ -195,7 +229,10 @@ func extractGitHubTarGz(reader io.Reader, destination string) (string, error) {
 }
 
 func downloadGitHubArchive(ctx context.Context, archiveURL, destination string) (string, error) {
-	if err := validatePublicDownloadURL(archiveURL); err != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := validatePublicDownloadURLWithContext(ctx, archiveURL); err != nil {
 		return "", err
 	}
 	client := &http.Client{
@@ -204,7 +241,7 @@ func downloadGitHubArchive(ctx context.Context, archiveURL, destination string) 
 			if len(via) > 10 {
 				return fmt.Errorf("下载重定向次数过多")
 			}
-			return validatePublicDownloadURL(req.URL.String())
+			return validatePublicDownloadURLWithContext(req.Context(), req.URL.String())
 		},
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
@@ -214,6 +251,9 @@ func downloadGitHubArchive(ctx context.Context, archiveURL, destination string) 
 	request.Header.Set("User-Agent", "tradis-compose-git/1.0")
 	response, err := client.Do(request)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return "", cause
+		}
 		return "", err
 	}
 	defer response.Body.Close()
@@ -225,7 +265,10 @@ func downloadGitHubArchive(ctx context.Context, archiveURL, destination string) 
 	}
 
 	limited := &io.LimitedReader{R: response.Body, N: maxGitArchiveDownloadSize + 1}
-	commitHash, err := extractGitHubTarGz(limited, destination)
+	commitHash, err := extractGitHubTarGzWithContext(ctx, limited, destination)
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	if err != nil {
 		return "", err
 	}
@@ -233,6 +276,29 @@ func downloadGitHubArchive(ctx context.Context, archiveURL, destination string) 
 		return "", fmt.Errorf("源码归档下载大小超过限制")
 	}
 	return commitHash, nil
+}
+
+// configureCommandCancellation owns the child process group of a CommandContext
+// command. Killing only git/docker leaves their helpers alive and can leave
+// Output/CombinedOutput waiting forever for inherited pipes. Always call the
+// returned cleanup after Run/Output returns, including a WaitDelay error.
+func configureCommandCancellation(command *exec.Cmd) func() {
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	command.SysProcAttr.Setpgid = true
+	command.WaitDelay = time.Second
+	command.Cancel = func() error {
+		if command.Process == nil {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return func() { _ = command.Cancel() }
 }
 
 func downloadPublicGitHubRepository(
@@ -256,18 +322,27 @@ func downloadPublicGitHubRepositoryWithContext(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	if _, err := exec.LookPath("git"); err == nil {
 		cloneURLs := make([]string, 0, 2)
 		if acceleratorURL != "" {
-			if acceleratedURL, accelerateErr := buildAcceleratedGitURL(repoURL, acceleratorURL); accelerateErr == nil {
+			if acceleratedURL, accelerateErr := buildAcceleratedGitURLWithContext(ctx, repoURL, acceleratorURL); accelerateErr == nil {
 				cloneURLs = append(cloneURLs, acceleratedURL)
 			} else {
+				if cause := context.Cause(ctx); cause != nil {
+					return "", cause
+				}
 				appendLog("warning", "Git 加速地址不可用，将回退原始地址: "+accelerateErr.Error())
 			}
 		}
 		cloneURLs = append(cloneURLs, repoURL)
 
 		for index, cloneURL := range cloneURLs {
+			if cause := context.Cause(ctx); cause != nil {
+				return "", cause
+			}
 			_ = os.RemoveAll(destination)
 			if index == 0 && acceleratorURL != "" && cloneURL != repoURL {
 				appendLog("info", "优先通过 Git 加速地址克隆")
@@ -281,10 +356,19 @@ func downloadPublicGitHubRepositoryWithContext(
 			args = append(args, "--", cloneURL, destination)
 			cloneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			command := exec.CommandContext(cloneCtx, "git", args...)
+			cleanupChildren := configureCommandCancellation(command)
 			command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 			output, cloneErr := command.CombinedOutput()
+			cleanupChildren()
 			if text := strings.TrimSpace(string(output)); text != "" {
 				appendLog("info", text)
+			}
+			if cause := context.Cause(ctx); cause != nil {
+				cancel()
+				return "", cause
+			}
+			if cause := context.Cause(cloneCtx); cause != nil {
+				cloneErr = cause
 			}
 			if cloneErr == nil {
 				if rejectErr := rejectGitSubmoduleClone(destination); rejectErr != nil {
@@ -293,16 +377,26 @@ func downloadPublicGitHubRepositoryWithContext(
 					appendLog("warning", rejectErr.Error())
 					return "", rejectErr
 				}
-				commitOutput, commitErr := exec.CommandContext(cloneCtx, "git", "-C", destination, "rev-parse", "HEAD").Output()
+				commitCommand := exec.CommandContext(cloneCtx, "git", "-C", destination, "rev-parse", "HEAD")
+				cleanupCommitChildren := configureCommandCancellation(commitCommand)
+				commitOutput, commitErr := commitCommand.Output()
+				cleanupCommitChildren()
+				cause := context.Cause(cloneCtx)
 				cancel()
+				if cause != nil {
+					return "", cause
+				}
+				if cause := context.Cause(ctx); cause != nil {
+					return "", cause
+				}
 				if commitErr == nil {
 					return strings.TrimSpace(string(commitOutput)), nil
 				}
 				return "", nil
 			}
 			cancel()
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+			if cause := context.Cause(ctx); cause != nil {
+				return "", cause
 			}
 			appendLog("warning", "当前 Git 克隆链路失败: "+cloneErr.Error())
 		}
@@ -311,15 +405,21 @@ func downloadPublicGitHubRepositoryWithContext(
 		appendLog("warning", "运行环境未安装 Git CLI，自动改用 GitHub 源码归档下载")
 	}
 
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	archiveURL, err := githubArchiveURL(repoURL, branch)
 	if err != nil {
 		return "", err
 	}
 	archiveURLs := make([]string, 0, 2)
 	if acceleratorURL != "" {
-		if acceleratedURL, accelerateErr := buildAcceleratedGitURL(archiveURL, acceleratorURL); accelerateErr == nil {
+		if acceleratedURL, accelerateErr := buildAcceleratedGitURLWithContext(ctx, archiveURL, acceleratorURL); accelerateErr == nil {
 			archiveURLs = append(archiveURLs, acceleratedURL)
 		} else {
+			if cause := context.Cause(ctx); cause != nil {
+				return "", cause
+			}
 			appendLog("warning", "源码归档加速地址不可用: "+accelerateErr.Error())
 		}
 	}
@@ -327,8 +427,8 @@ func downloadPublicGitHubRepositoryWithContext(
 
 	var lastErr error
 	for index, candidate := range archiveURLs {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if cause := context.Cause(ctx); cause != nil {
+			return "", cause
 		}
 		_ = os.RemoveAll(destination)
 		if err := os.MkdirAll(destination, 0755); err != nil {
@@ -341,12 +441,16 @@ func downloadPublicGitHubRepositoryWithContext(
 		}
 		downloadCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		commitHash, downloadErr := downloadGitHubArchive(downloadCtx, candidate, destination)
+		cause := context.Cause(downloadCtx)
 		cancel()
+		if parentCause := context.Cause(ctx); parentCause != nil {
+			return "", parentCause
+		}
+		if cause != nil {
+			downloadErr = cause
+		}
 		if downloadErr == nil {
 			return commitHash, nil
-		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
 		}
 		lastErr = downloadErr
 		appendLog("warning", "当前源码归档下载链路失败: "+downloadErr.Error())

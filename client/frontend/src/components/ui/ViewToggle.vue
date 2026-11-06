@@ -1,7 +1,8 @@
 <template>
   <div class="view-toggle" role="group" aria-label="视图切换">
-    <span class="view-toggle-indicator" :data-view="modelValue" aria-hidden="true"></span>
+    <SlidingSelectionIndicator class="view-toggle-indicator" active-selector=".view-toggle-button[aria-pressed='true']" />
     <button
+      type="button"
       class="view-toggle-button"
       :class="{ active: modelValue === 'grid' }"
       data-view-option="grid"
@@ -13,6 +14,7 @@
       <DynamicIcon name="grid" :size="16" />
     </button>
     <button
+      type="button"
       class="view-toggle-button"
       :class="{ active: modelValue === 'table' }"
       data-view-option="table"
@@ -28,6 +30,7 @@
 
 <script setup>
 import DynamicIcon from './DynamicIcon.vue'
+import SlidingSelectionIndicator from './SlidingSelectionIndicator.vue'
 
 defineProps({
   modelValue: {
@@ -42,33 +45,16 @@ defineEmits(['update:modelValue'])
 
 <style scoped>
 .view-toggle {
+  --selection-indicator-bg: var(--bg-selected);
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, 32px);
   gap: 2px;
   flex: 0 0 auto;
-  padding: 2px;
+  padding: 3px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-}
-
-.view-toggle-indicator {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-sm);
-  transform: translateX(0);
-  transition: transform var(--motion-duration-fast) var(--motion-ease-out);
-  pointer-events: none;
-}
-
-.view-toggle-indicator[data-view='table'] {
-  transform: translateX(34px);
+  border-radius: var(--control-radius);
+  background: var(--bg-primary);
 }
 
 .view-toggle-button {
@@ -81,7 +67,7 @@ defineEmits(['update:modelValue'])
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
@@ -92,12 +78,16 @@ defineEmits(['update:modelValue'])
   color: var(--text-secondary);
 }
 
+.view-toggle-button:hover:not(.active) {
+  background: var(--bg-hover);
+}
+
 .view-toggle-button.active {
   color: var(--text-primary);
 }
 
 .view-toggle-button:focus-visible {
-  outline: 2px solid var(--color-primary-500);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 </style>

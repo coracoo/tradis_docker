@@ -11,6 +11,7 @@
     @mouseenter="hovered = true"
     @mouseleave="hovered = false"
   >
+    <slot name="selection" />
     <!-- 镜像名称 -->
     <div class="card-header">
       <h3 class="image-name" :title="displayName">{{ displayName }}</h3>
@@ -21,11 +22,10 @@
       <span class="status-badge" :class="statusInfo.class">
         {{ statusInfo.label }}
       </span>
-      <span v-if="image.hasUpdate" class="update-badge">可更新</span>
+      <span v-if="image.hasUpdate" class="update-badge" data-resource-badge="update"><DynamicIcon name="cloud-download" :size="14" />更新</span>
       <span class="tag-separator">|</span>
-      <div class="image-tag-wrapper">
-        <span class="image-tag-inline">{{ primaryTag }}</span>
-        <span v-if="tagCount > 1" class="tag-count" :title="allTagsTitle">+{{ tagCount - 1 }}</span>
+      <div class="image-tag-wrapper" data-fading-scroll-ignore>
+        <span v-for="tag in imageTags" :key="tag" class="image-tag-inline" data-resource-badge="image-tag">{{ tag }}</span>
       </div>
     </div>
 
@@ -46,11 +46,12 @@
     </div>
 
     <!-- 操作按钮 -->
-    <div class="card-actions" data-remote-write>
+    <ResourceRowActions variant="card" class="card-actions" data-remote-write>
       <button 
         class="action-btn"
         :class="{ 'is-running': isInUse }"
         title="运行"
+        data-resource-action="start"
         @click.stop="$emit('run', image)"
       >
         <DynamicIcon name="play" :size="14" />
@@ -59,6 +60,7 @@
         v-if="image.hasUpdate"
         class="action-btn update"
         title="更新"
+        data-resource-action="update"
         @click.stop="$emit('update', image)"
       >
         <DynamicIcon name="cloud-download" :size="14" />
@@ -66,6 +68,7 @@
       <button 
         class="action-btn"
         title="导出"
+        data-resource-action="export"
         @click.stop="$emit('export', image)"
       >
         <DynamicIcon name="download" :size="14" />
@@ -73,6 +76,7 @@
       <button 
         class="action-btn"
         title="修改标签"
+        data-resource-action="tag"
         @click.stop="$emit('tag', image)"
       >
         <DynamicIcon name="tag" :size="14" />
@@ -81,18 +85,21 @@
         class="action-btn danger"
         :disabled="isInUse"
         title="删除"
+        data-resource-action="remove"
         @click.stop="$emit('remove', image)"
       >
-        <DynamicIcon name="trash" :size="14" />
+        <DynamicIcon name="delete" :size="14" />
       </button>
-    </div>
+    </ResourceRowActions>
   </div>
 </template>
 
 <script setup>
+import { formatResourceTime } from '@/components/resource-workbench/resourcePresentation.js'
 import { computed, ref } from 'vue'
 import { formatBytes } from '@/utils/format.js'
 import DynamicIcon from '@/components/ui/DynamicIcon.vue'
+import ResourceRowActions from '@/components/resource-workbench/ResourceRowActions.vue'
 
 const props = defineProps({
   image: {
@@ -137,21 +144,9 @@ const displayName = computed(() => {
   return '<none>'
 })
 
-// 主标签（第一个）
-const primaryTag = computed(() => {
-  if (!props.image.RepoTags || props.image.RepoTags.length === 0) return 'latest'
-  return parseImageRef(props.image.RepoTags[0]).tag
-})
-
-// 标签总数
-const tagCount = computed(() => {
-  return props.image.RepoTags?.length || 0
-})
-
-// 所有标签的悬浮提示
-const allTagsTitle = computed(() => {
-  if (!props.image.RepoTags || props.image.RepoTags.length === 0) return ''
-  return props.image.RepoTags.join('\n')
+const imageTags = computed(() => {
+  const tags = props.image.RepoTags || []
+  return tags.length ? [...new Set(tags.map(tag => parseImageRef(tag).tag))] : ['latest']
 })
 
 // 简化 ID
@@ -163,24 +158,11 @@ const shortId = computed(() => {
 
 // 格式化大小
 const formattedSize = computed(() => {
-  return formatBytes(props.image.Size || 0)
+  return props.image.Size >= 0 ? formatBytes(props.image.Size) : '未知'
 })
 
 // 格式化日期
-const formattedDate = computed(() => {
-  if (!props.image.Created) return '-'
-  const date = new Date(props.image.Created * 1000)
-  const now = new Date()
-  const diffMs = now - date
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-  
-  if (diffDays === 0) return '今天'
-  if (diffDays === 1) return '昨天'
-  if (diffDays < 7) return `${diffDays}天前`
-  if (diffDays < 30) return `${Math.floor(diffDays / 7)}周前`
-  if (diffDays < 365) return `${Math.floor(diffDays / 30)}个月前`
-  return `${Math.floor(diffDays / 365)}年前`
-})
+const formattedDate = computed(() => formatResourceTime(props.image.Created))
 
 // 是否在使用中
 const isInUse = computed(() => {
@@ -217,7 +199,8 @@ const statusInfo = computed(() => {
 .image-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-shadow);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -230,33 +213,32 @@ const statusInfo = computed(() => {
 }
 
 .image-card:hover {
-  border-color: var(--border-medium);
+  border-color: var(--border-default);
   transform: none;
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 .image-card:active {
-  transform: translateY(0) scale(0.99);
   transition-duration: 0.1s;
 }
 
 .image-card.is-selected {
   border-color: var(--color-primary-500);
-  box-shadow: 0 0 0 3px var(--ring-primary);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), 0 0 0 3px var(--ring-primary), var(--surface-shadow);
 }
 
 .image-card.no-repo {
-  background: linear-gradient(135deg, var(--bg-elevated) 0%, rgba(245, 158, 11, 0.05) 100%);
-  border-color: var(--color-warning-200);
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
 }
 
 /* 有更新的镜像 - 主题色渐变 */
 .image-card.has-update {
-  background: linear-gradient(135deg, var(--bg-elevated) 0%, var(--color-primary-500-5) 100%);
+  background: var(--bg-elevated);
 }
 
 .image-card.has-update:hover {
-  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--panel-highlight), var(--surface-hover-shadow);
 }
 
 /* 头部 */
@@ -265,7 +247,7 @@ const statusInfo = computed(() => {
 }
 
 .image-name {
-  font-size: 0.9375rem;
+  font-size: var(--text-body-size);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0;
@@ -287,47 +269,40 @@ const statusInfo = computed(() => {
 
 .tag-separator {
   color: var(--border-medium);
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   margin: 0 2px;
 }
 
 .image-tag-wrapper {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   gap: 4px;
 }
 
 .image-tag-inline {
-  font-size: 0.75rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   font-family: 'JetBrains Mono', monospace;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100px;
-}
-
-.tag-count {
-  font-size: 0.6875rem;
-  padding: 2px 6px;
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
-  border-radius: 4px;
-  font-weight: 500;
-  cursor: help;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .status-badge {
   display: inline-block;
   padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
 }
 
 .status-badge.in-use {
-  background: var(--color-success-100);
-  color: var(--color-success-700);
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
 }
 
 .status-badge.unused {
@@ -336,18 +311,18 @@ const statusInfo = computed(() => {
 }
 
 .status-badge.dangling {
-  background: var(--color-warning-100);
-  color: var(--color-warning-700);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
 }
 
 .update-badge {
   display: inline-block;
   padding: 3px 8px;
   border-radius: 6px;
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   font-weight: 500;
-  background: var(--color-primary-100);
-  color: var(--color-primary-700);
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
 }
 
 /* 镜像信息 */
@@ -366,14 +341,14 @@ const statusInfo = computed(() => {
 }
 
 .info-label {
-  font-size: 0.6875rem;
+  font-size: var(--text-meta-size);
   color: var(--text-tertiary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .info-value {
-  font-size: 0.8125rem;
+  font-size: var(--text-body-size);
   color: var(--text-secondary);
 }
 
@@ -381,146 +356,4 @@ const statusInfo = computed(() => {
   font-family: 'JetBrains Mono', monospace;
 }
 
-/* 操作按钮 */
-.card-actions {
-  display: flex;
-  gap: 6px;
-  padding-top: 8px;
-  padding-bottom: 2px;
-  margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-  flex-shrink: 0;
-}
-
-.action-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: var(--bg-tertiary);
-  border: none;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: all var(--motion-duration-quick) var(--motion-ease-out);
-}
-
-.action-btn:hover {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-/* 运行 - 绿色 */
-.action-btn.is-running {
-  background: var(--color-success-100);
-  color: var(--color-success-600);
-}
-
-.action-btn.is-running svg {
-  stroke: var(--color-success-600);
-}
-
-.action-btn.is-running:hover {
-  background: var(--color-success-200);
-  color: var(--color-success-700);
-}
-
-.action-btn.is-running:hover svg {
-  stroke: var(--color-success-700);
-}
-
-/* 更新 - 紫色 */
-.action-btn.update {
-  background: var(--color-accent-100);
-  color: var(--color-accent-600);
-}
-
-.action-btn.update svg {
-  stroke: var(--color-accent-600);
-}
-
-.action-btn.update:hover {
-  background: var(--color-accent-200);
-  color: var(--color-accent-700);
-}
-
-.action-btn.update:hover svg {
-  stroke: var(--color-accent-700);
-}
-
-/* 导出/标签 - 浅蓝色 */
-.action-btn.info {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-.action-btn.info svg {
-  stroke: #2563eb;
-}
-
-.action-btn.info:hover {
-  background: var(--color-primary-200);
-  color: var(--color-primary-800);
-}
-
-.action-btn.info:hover svg {
-  stroke: #1d4ed8;
-}
-
-/* 终端 - 浅黑色 */
-.action-btn.terminal {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
-.action-btn.terminal:hover {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-/* 删除 - 粉红色 */
-.action-btn.danger {
-  background: var(--color-danger-100);
-  color: var(--color-danger-600);
-}
-
-.action-btn.danger svg {
-  stroke: var(--color-danger-600);
-}
-
-.action-btn.danger:hover:not(:disabled) {
-  background: var(--color-danger-200);
-  color: var(--color-danger-700);
-}
-
-.action-btn.danger:hover:not(:disabled) svg {
-  stroke: var(--color-danger-700);
-}
-
-/* 查看/编辑/日志 - 浅蓝色 */
-.action-btn.info:hover {
-  background: var(--color-primary-100);
-  color: var(--color-primary-600);
-}
-
-/* 终端 - 浅黑色 */
-.action-btn.terminal:hover {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-.action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.action-btn svg {
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
 </style>
